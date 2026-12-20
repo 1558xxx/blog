@@ -1,0 +1,32 @@
+---
+export const prerender = true
+import PageLayout from '@/layouts/CommonPage.astro'
+
+const headings = [
+  { depth: 2, slug: 'how-to-reach', text: '如何联系我' },
+  { depth: 2, slug: 'before-you-reach', text: '联系前的小提示' }
+]
+---
+
+<PageLayout title='Contact' {headings} info='/contact'>
+  <p>欢迎来聊。技术学习、工程实践、项目合作、博客互换友链或随手交流都可以。</p>
+
+  <h2 id='how-to-reach'>如何联系我</h2>
+  <p>目前最直接的联系方式是电子邮件，看到后会尽快回复：</p>
+  <ul>
+    <li>
+      <strong>邮箱</strong>：
+      <a href='mailto:2223991894@qq.com'>2223991894@qq.com</a>
+    </li>
+  </ul>
+
+  <h2 id='before-you-reach'>联系前的小提示</h2>
+  <ul>
+    <li>
+      <strong>技术交流</strong>：可以附上你的问题背景、报错信息或尝试过的思路，方便更快定位。
+    </li>
+    <li>
+      <strong>友链互换</strong>：来信附上你的站点名称、简介、网址与头像链接即可。
+    </li>
+  </ul>
+</PageLayout>

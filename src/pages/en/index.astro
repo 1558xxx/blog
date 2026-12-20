@@ -1,0 +1,174 @@
+---
+import { Image } from 'astro:assets'
+import { getCollection } from 'astro:content'
+import { renderJojoSvg } from '@jojo-web/static'
+import avatar from 'src/assets/avatar.png'
+
+import { Quote } from 'astro-pure/advanced'
+import { PostPreview } from 'astro-pure/components/pages'
+import { sortMDByDate } from 'astro-pure/server'
+import { Button, Icon, Label } from 'astro-pure/user'
+import PageLayout from '@/layouts/BaseLayout.astro'
+import Section from '@/components/home/Section.astro'
+import SiteStats from '@/components/home/SiteStats.astro'
+import SkillLayout from '@/components/home/SkillLayout.astro'
+import JojoHero from '@/components/jojo/JojoHero'
+import JojoIntro from '@/components/jojo/JojoIntro.astro'
+import JoJo from '@/components/mascot/JoJo'
+import Terminal from '@/components/terminal/Terminal.astro'
+import config from '@/site-config'
+
+export const prerender = true
+
+const jojoSeatSvg = __JOJO__
+  ? renderJojoSvg({
+      idPrefix: 'seat-s',
+      emotion: 'calm',
+      size: 48,
+      framing: 'tight',
+      decorative: true
+    })
+  : ''
+
+const languages = ['Python', 'TypeScript', 'JavaScript', 'C/C++']
+const tools = ['Git', 'VS Code', 'Linux', 'Docker']
+
+const MAX_POSTS = 5
+const allPosts = (await getCollection('blogEn')).filter((p) => !p.data.draft)
+const allPostsByDate = sortMDByDate(allPosts as never).slice(0, MAX_POSTS)
+
+const MAX_NOTES = 4
+const allNotes = (await getCollection('notesEn')).filter((e) => !e.data.draft)
+const latestNotes = allNotes
+  .sort((a, b) => b.data.date.getTime() - a.data.date.getTime())
+  .slice(0, MAX_NOTES)
+---
+
+<PageLayout meta={{ title: 'Home' }} highlightColor='#659EB9'>
+  <JojoIntro />
+  <main class='flex w-full flex-col items-center'>
+    <section
+      class='animate mb-10 flex flex-col items-center gap-y-7 relative z-50'
+      id='content-header'
+    >
+      <div class='relative'>
+        <Image
+          src={avatar}
+          alt='profile'
+          data-intro-target='avatar'
+          data-jojo-piece='avatar'
+          class='h-28 w-auto rounded-full border p-1'
+          loading='eager'
+          fetchpriority='high'
+          decoding='async'
+        />
+        {__JOJO__ && <JojoHero client:idle lang='en' staticSvg={jojoSeatSvg} />}
+      </div>
+
+      <div class='flex flex-col items-center gap-y-4'>
+        <h1 class='text-3xl font-bold' data-jojo-piece='name'>{config.author}</h1>
+        <div class='flex flex-wrap justify-center gap-x-7 gap-y-3' data-jojo-piece='labels'>
+          <Label title={config.description}>
+            <Icon name='location' class='size-5' slot='icon' />
+          </Label>
+          <Label title='2223991894@qq.com' as='a' href='mailto:2223991894@qq.com'>
+            <Icon name='email' class='size-5' slot='icon' />
+          </Label>
+        </div>
+      </div>
+
+      <div class='flex flex-row gap-3' data-jojo-piece='connect'>
+        <a
+          href='/en/contact'
+          class='flex flex-row items-center gap-x-3 rounded-full border bg-background px-4 py-2 text-sm shadow-sm transition-shadow hover:shadow-md'
+        >
+          <span class='relative flex items-center justify-center'>
+            <span
+              class='absolute size-2 animate-ping rounded-full border border-green-400 bg-green-400 opacity-75'
+            ></span>
+            <span class='size-2 rounded-full bg-green-400'></span>
+          </span>
+          <p class='font-medium text-muted-foreground'>Contact Me</p>
+        </a>
+      </div>
+    </section>
+
+    <div
+      id='content'
+      class='animate relative z-0 flex w-full min-w-0 max-w-full flex-col gap-y-10 md:w-4/5 lg:w-5/6'
+    >
+      <div class='-mt-2' data-jojo-piece='card'>
+        <Terminal />
+      </div>
+
+      <Section title='About' data-jojo-piece='about'>
+        <p class='text-muted-foreground'>{config.description}</p>
+        <p class='text-muted-foreground'>
+          Hi, I’m Qinghuan. This blog documents my journey from solving textbook problems to building real-world projects.
+        </p>
+        <Button title='More about me' class='w-fit self-end' href='/en/about' style='ahead' />
+      </Section>
+
+      {
+        allPostsByDate.length > 0 && (
+          <Section title='Blog' data-jojo-stop='blog'>
+            <ul class='flex flex-col gap-y-1.5 sm:gap-y-2'>
+              {allPostsByDate.map((p) => (
+                <li class='flex flex-col gap-x-2 sm:flex-row'>
+                  <PostPreview post={p} />
+                </li>
+              ))}
+            </ul>
+            <Button title='More blogs' class='w-fit self-end' href='/en/blog' style='ahead' />
+          </Section>
+        )
+      }
+
+      {
+        latestNotes.length > 0 && (
+          <Section title='Notes' data-jojo-stop='notes'>
+            <ul class='flex flex-col gap-y-1.5 sm:gap-y-2'>
+              {latestNotes.map((note) => (
+                <li class='post-preview group/card flex flex-col relative rounded-2xl border bg-background transition-colors ease-in-out px-5 py-2.5 hover:bg-muted'>
+                  <a
+                    class='group/link w-full flex flex-col sm:flex-row transition-all hover:text-primary'
+                    href={`/en/notes/${note.id}`}
+                    data-astro-prefetch
+                  >
+                    <span class='min-w-[95px] py-1 text-xs text-muted-foreground'>
+                      {note.data.type}
+                    </span>
+                    <div class='z-10 flex-grow'>
+                      <div class='flex justify-between'>
+                        <div>{note.data.title}</div>
+                      </div>
+                    </div>
+                  </a>
+                </li>
+              ))}
+            </ul>
+            <Button title='More notes' class='w-fit self-end' href='/en/notes' style='ahead' />
+          </Section>
+        )
+      }
+
+      <Section title='Skills'>
+        <SkillLayout title='Languages' skills={languages} />
+        <SkillLayout title='Tools' skills={tools} />
+      </Section>
+
+      <SiteStats />
+    </div>
+    <Quote class='mt-12' />
+  </main>
+
+  {
+    !__JOJO__ && (
+      <div id='home-jojo' class='pointer-events-none fixed bottom-6 end-6 z-40 hidden md:block'>
+        <div class='pointer-events-auto'>
+          <JoJo client:load size='md' quipPool='idle' />
+        </div>
+      </div>
+    )
+  }
+</PageLayout>

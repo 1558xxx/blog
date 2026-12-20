@@ -1,0 +1,47 @@
+---
+import { friends } from '@/lib/stamps/friends'
+import links from 'public/links.json'
+
+import { Collapse } from 'astro-pure/user'
+import PageLayout from '@/layouts/CommonPage.astro'
+import Comment from '@/components/comment/Comment.astro'
+import ApplyLinks from '@/components/links/ApplyLinks.astro'
+import FriendList from '@/components/links/FriendList.astro'
+import FriendWall from '@/components/links/FriendWall.astro'
+import Stamps from '@/components/stamps/Stamps.astro'
+
+export const prerender = true
+
+const headings = [
+  { depth: 2, slug: 'friend-links', text: 'Friend Links' },
+  { depth: 2, slug: 'stamps', text: 'Stamps' },
+  { depth: 2, slug: 'apply-links', text: 'Apply Links' }
+]
+
+const broken = links.friends[1]
+---
+
+<PageLayout title='Links' {headings} info='/links'>
+  <div class='stamps' data-stamps>
+    <h2 id='friend-links'>Friend Links</h2>
+    <p>
+      一共 <strong>{friends.length}</strong> 个友链，最近来的排在最前面。点头像去 ta 的站点，点邮戳看
+      ta 的分享卡。
+    </p>
+    <FriendWall />
+    {
+      broken.link_list.length > 0 && (
+        <Collapse title='Links with Bad Status'>
+          <FriendList list={broken} />
+        </Collapse>
+      )
+    }
+
+    <h2 id='stamps'>Stamps</h2>
+    <Stamps />
+
+    <h2 id='apply-links'>Apply Links</h2>
+    <ApplyLinks />
+  </div>
+  <Comment slot='bottom' />
+</PageLayout>

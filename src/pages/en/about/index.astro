@@ -1,0 +1,74 @@
+---
+import { Button, Timeline } from 'astro-pure/user'
+import PageLayout from '@/layouts/CommonPage.astro'
+import ToolSection from '@/components/about/ToolSection.astro'
+import Comment from '@/components/comment/Comment.astro'
+import JojoAbout from '@/components/jojo/JojoAbout.astro'
+
+const headings = [
+  ...(__JOJO__ ? [{ depth: 2, slug: 'jojo', text: 'Jojo' }] : []),
+  { depth: 2, slug: 'tools', text: 'Tools' },
+  { depth: 2, slug: 'about-blog', text: 'About Blog' }
+]
+---
+
+<PageLayout title='About' {headings} info='/en/about'>
+  <p>Qinghuan · 记录从做题蛆到实践人</p>
+  <p>
+    Hi, I’m Qinghuan. This blog is where I document my learning notes, engineering practice, and project retrospectives.
+  </p>
+  <p>
+    Feel free to reach out via email at{' '}
+    <a href='mailto:2223991894@qq.com'>2223991894@qq.com</a>.
+  </p>
+  <Button title='Contact Me' class='w-fit' href='/en/contact' style='ahead' />
+
+  {
+    __JOJO__ && (
+      <>
+        <h2 id='jojo'>Jojo</h2>
+        <JojoAbout lang='en' />
+      </>
+    )
+  }
+
+  <h2 id='tools'>Tools</h2>
+  <p>Some of the tools I use day to day:</p>
+  <ToolSection
+    class='mb-5'
+    title='Development'
+    tools={[
+      {
+        name: 'Git',
+        description: 'Version Control',
+        href: 'https://git-scm.com/',
+        icon: import('@/assets/tools/git.svg?raw')
+      },
+      {
+        name: 'Bun',
+        description: 'JavaScript Runtime',
+        href: 'https://bun.sh/',
+        icon: import('@/assets/tools/bun.svg?raw')
+      },
+      {
+        name: 'Vercel',
+        description: 'Deployment Platform',
+        href: 'https://vercel.com/',
+        icon: import('@/assets/tools/vercel.svg?raw')
+      }
+    ]}
+  />
+
+  <h2 id='about-blog'>About Blog</h2>
+  <p>Built with Astro and Astro Theme Pure, deployed on Vercel.</p>
+  <Timeline
+    events={[
+      {
+        date: '2026-12-20',
+        content:
+          'Initialized Qinghuan’s Blog with <a href="https://astro.build/" target="_blank">Astro</a> + <a href="https://github.com/cworld1/astro-theme-pure" target="_blank">Pure Theme</a>'
+      }
+    ]}
+  />
+  <Comment class='mt-8' path='/en/about' />
+</PageLayout>

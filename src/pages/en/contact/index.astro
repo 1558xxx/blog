@@ -1,0 +1,20 @@
+---
+export const prerender = true
+import PageLayout from '@/layouts/CommonPage.astro'
+
+const headings = [
+  { depth: 2, slug: 'how-to-reach', text: 'How to reach me' }
+]
+---
+
+<PageLayout title='Contact' {headings} info='/en/contact'>
+  <p>Feel free to reach out for technical discussions, learning exchanges, or blog link exchanges.</p>
+
+  <h2 id='how-to-reach'>How to reach me</h2>
+  <ul>
+    <li>
+      <strong>Email</strong>:{' '}
+      <a href='mailto:2223991894@qq.com'>2223991894@qq.com</a>
+    </li>
+  </ul>
+</PageLayout>

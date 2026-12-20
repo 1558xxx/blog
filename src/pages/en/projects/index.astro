@@ -1,0 +1,38 @@
+---
+import PageLayout from '@/layouts/CommonPage.astro'
+import ProjectSection from '@/components/projects/ProjectSection.astro'
+
+export const prerender = true
+
+const headings = [
+  { depth: 2, slug: 'projects', text: 'Projects' },
+  { depth: 2, slug: 'theme', text: 'Theme' }
+]
+---
+
+<PageLayout title='Projects' {headings} info={{ slug: '/en/projects', hideComment: true }}>
+  <p>A collection of my hands-on projects and learning builds. Stay tuned!</p>
+
+  <h2 id='projects'>Projects</h2>
+  <p class='text-muted-foreground'>Coming soon.</p>
+
+  <h2 id='theme'>Theme</h2>
+  <ProjectSection
+    analyticsSection='theme'
+    project={[
+      {
+        id: 'astro_theme_pure',
+        name: '🍭 Astro-theme-pure',
+        description: 'A simple, clean but powerful blog theme build by astro.',
+        links: [
+          { type: 'github', href: 'https://github.com/cworld1/astro-theme-pure' },
+          { type: 'site', href: 'https://github.com/cworld1/astro-theme-pure' },
+          {
+            type: 'doc',
+            href: 'https://github.com/cworld1/astro-theme-pure/blob/main/src/content/blog/customize/index.md'
+          }
+        ]
+      }
+    ]}
+  />
+</PageLayout>

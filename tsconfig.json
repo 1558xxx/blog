@@ -1,0 +1,41 @@
+{
+  "extends": "astro/tsconfigs/strict",
+  "include": [".astro/types.d.ts", "**/*"],
+  "compilerOptions": {
+    // 基础选项
+    "allowJs": true,
+    // 生成类型声明文件
+    "declaration": true,
+    // 运行环境为浏览器 DOM
+    "lib": ["es2022", "dom", "dom.iterable"],
+    // 其他选项
+    "baseUrl": ".",
+    "strictNullChecks": true,
+    // 路径别名
+    "paths": {
+      "@/assets/*": ["src/assets/*"],
+      "@/components/*": ["src/components/*"],
+      "@/i18n/*": ["src/i18n/*"],
+      "@/layouts/*": ["src/layouts/*"],
+      "@/lib/*": ["src/lib/*"],
+      "@/utils": ["src/utils/index.ts"],
+      "@/utils/*": ["src/utils/*"],
+      "@/plugins/*": ["src/plugins/*"],
+      "@/pages/*": ["src/pages/*"],
+      "@/types": ["src/types/index.ts"],
+      "@/site-config": ["src/site.config.ts"],
+      "@/data/*": ["src/data/*"],
+      "@jojo-web/runtime": ["src/lib/jojo/fallback/runtime.tsx"],
+      "@jojo-web/static": ["src/lib/jojo/fallback/static.ts"]
+    }
+  },
+  "exclude": [
+    "node_modules",
+    "**/node_modules/*",
+    ".vscode",
+    "dist",
+    "public/scripts/*",
+    "test/*",
+    "**/*.test.ts"
+  ]
+}
