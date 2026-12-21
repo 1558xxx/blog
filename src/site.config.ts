@@ -91,8 +91,8 @@ export const integ: IntegrationUserConfig = {
     applyTip: [
       { name: 'Name', val: theme.title },
       { name: 'Desc', val: theme.description || 'Null' },
-      { name: 'Link', val: 'https://qinghuan-blog.vercel.app/' },
-      { name: 'Avatar', val: 'https://qinghuan-blog.vercel.app/favicon/favicon.ico' }
+      { name: 'Link', val: 'https://qingfengblog.top/' },
+      { name: 'Avatar', val: 'https://qingfengblog.top/favicon/favicon.ico' }
     ]
   },
   // 站内搜索改由 /api/search.json 驱动（见 SiteSearch.astro），已禁用 pagefind 构建钩子

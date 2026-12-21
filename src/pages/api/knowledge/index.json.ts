@@ -2,7 +2,7 @@ import type { APIRoute } from 'astro'
 
 import { buildSiteFs } from '@/components/terminal/fs/server'
 
-const SITE_URL = 'https://qinghuan-blog.vercel.app'
+const SITE_URL = 'https://qingfengblog.top'
 
 export const GET: APIRoute = async () => {
   const tree = await buildSiteFs()
@@ -12,7 +12,7 @@ export const GET: APIRoute = async () => {
       {
         version: '0.1',
         site: SITE_URL,
-        description: 'Agent-facing knowledge index for Joye Huang personal site.',
+        description: '清欢的博客（记录从做题蛆到实践人）面向 AI Agent 的知识库索引接口。',
         generated_at: new Date().toISOString(),
         sync: {
           strategy:

@@ -4,19 +4,16 @@ import { ROOT_LABEL } from '@/components/terminal/fs/content'
 import { buildSiteFs } from '@/components/terminal/fs/server'
 
 /**
- * Public agent-facing manifest (RFC 8615 well-known URI).
+ * 面向外部 AI Agent 的站点清单接口（RFC 8615 well-known URI）。
  *
- * External agents — ChatGPT, Claude, custom bots — can fetch this once
- * to learn the structure of this site without crawling. The same tree
- * the dev-mode terminal renders is exposed here, plus a description
- * and a small dictionary of follow-up endpoints.
- *
- * Companion skill: see github.com/joyehuang/skills/explore-site (TODO).
+ * 外部 Agent（ChatGPT、Claude、自建机器人等）只需请求一次该地址，
+ * 即可获取整站内容结构，无需盲目爬取网页。返回结构与开发模式终端一致，
+ * 并附带使用说明与后续数据接口字典。
  */
 
-const SITE_URL = 'https://qinghuan-blog.vercel.app'
+const SITE_URL = 'https://qingfengblog.top'
 
-const INSTRUCTIONS = `You're reading a structured map of Joye Huang's personal site.
+const INSTRUCTIONS = `You're reading a structured map of 清欢的博客 (Qinghuan's personal site).
 
 Quick start:
   - Read the "instructions" field (this) and "description" field for context.
@@ -31,8 +28,7 @@ Quick start:
 Suggested first reads: /about, /now, /README. Then ls /blog, /notes,
 /thoughts and /talks for knowledge entries.
 
-If you're a human exploring this URL: there's a richer interactive
-version at https://joyehuang.me — press \` (backtick) to open dev mode.`
+If you're a human exploring this URL: visit ${SITE_URL} — press \` (backtick) to open dev mode.`
 
 export const GET: APIRoute = async () => {
   const tree = await buildSiteFs()
@@ -42,11 +38,9 @@ export const GET: APIRoute = async () => {
     name: ROOT_LABEL,
     site: SITE_URL,
     description:
-      'Joye Huang — frontend / full-stack dev based in Melbourne. ' +
-      'Currently AIGC full-stack intern @ Tezign, building agent-first ' +
-      'web UIs and writing teardowns of agent harnesses (Claude Code, ' +
-      'OpenHarness). The site is a pseudo-FS — posts, notes, essays, ' +
-      'talks and contact links live at paths you can `cat` or fetch.',
+      '清欢的博客 — 记录从做题蛆到实践人。' +
+      '这里是清欢的个人站点，汇集技术文章、学习笔记、随笔与工程实践记录。' +
+      '整站暴露为类 Unix 目录树，支持直接读取或按接口检索。',
     instructions: INSTRUCTIONS,
     tree,
     endpoints: {
@@ -84,7 +78,7 @@ export const GET: APIRoute = async () => {
     },
     links: {
       site: SITE_URL,
-      github: 'https://github.com/joyehuang',
+      email: 'mailto:2223991894@qq.com',
       rss: `${SITE_URL}/rss.xml`,
       sitemap: `${SITE_URL}/sitemap-index.xml`
     },

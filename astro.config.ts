@@ -57,9 +57,9 @@ const exposeSingleSitemap = (): AstroIntegration => ({
           ...sectionMetadata(path),
           noindex: false,
           alternates: [
-            { lang: 'zh-CN', url: 'https://qinghuan-blog.vercel.app/about' },
-            { lang: 'en', url: 'https://qinghuan-blog.vercel.app/en/about' },
-            { lang: 'x-default', url: 'https://qinghuan-blog.vercel.app/about' }
+            { lang: 'zh-CN', url: 'https://qingfengblog.top/about' },
+            { lang: 'en', url: 'https://qingfengblog.top/en/about' },
+            { lang: 'x-default', url: 'https://qingfengblog.top/about' }
           ],
           sources: [
             `src/pages${path}/index.astro`,
@@ -106,8 +106,8 @@ const jojoAlias = (entry: 'runtime' | 'static') =>
 
 // Astro 配置文件参考：https://astro.build/config
 export default defineConfig({
-  // 顶层配置（部署后如绑定独立域名，请同步替换为你的正式域名）
-  site: 'https://qinghuan-blog.vercel.app',
+  // 顶层配置（已绑定正式独立域名）
+  site: 'https://qingfengblog.top',
   // base: '/docs',
   trailingSlash: 'never',
 
