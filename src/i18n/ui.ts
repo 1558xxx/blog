@@ -9,24 +9,28 @@ export type Lang = keyof typeof languages
 
 export const ui = {
   zh: {
-    'nav.blog': 'Blog',
-    'nav.notes': 'Notes',
-    'nav.thoughts': 'Thoughts',
-    'nav.projects': 'Projects',
-    'nav.links': 'Links',
-    'nav.about': 'About',
-    'nav.contact': 'Contact',
-    'nav.search': 'Search',
-    'nav.toggleMenu': 'Menu',
-    'nav.toggleDarkMode': 'Dark Theme',
+    'nav.blog': '博客',
+    'nav.notes': '笔记',
+    'nav.thoughts': '随笔',
+    'nav.lab': '实验室',
+    'nav.talks': '分享',
+    'nav.projects': '项目',
+    'nav.links': '友链',
+    'nav.about': '关于',
+    'nav.contact': '联系',
+    'nav.search': '搜索',
+    'nav.toggleMenu': '菜单',
+    'nav.toggleDarkMode': '深色模式',
     'nav.toggleLang': '切换语言',
-    'notice.translating': '网站界面已提供英文版，但大部分博客与笔记仍为中文，翻译正在进行中。',
+    'notice.translating': '网站界面已提供英文版，已发布文章均已同步英文镜像。',
     'home.title': '首页'
   },
   en: {
     'nav.blog': 'Blog',
     'nav.notes': 'Notes',
     'nav.thoughts': 'Thoughts',
+    'nav.lab': 'Lab',
+    'nav.talks': 'Talks',
     'nav.projects': 'Projects',
     'nav.links': 'Links',
     'nav.about': 'About',
@@ -36,7 +40,7 @@ export const ui = {
     'nav.toggleDarkMode': 'Dark Theme',
     'nav.toggleLang': 'Switch language',
     'notice.translating':
-      "The site's interface is available in English, but most posts and notes are still in Chinese — translation is a work in progress.",
+      "The site's interface and published posts are available in both Chinese and English.",
     'home.title': 'Home'
   }
 } as const satisfies Record<Lang, Record<string, string>>
