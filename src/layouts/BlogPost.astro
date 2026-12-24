@@ -161,7 +161,7 @@ const breadcrumbLd = {
       const raw = copyBtn?.getAttribute('data-code') ?? block.querySelector('code')?.textContent ?? ''
       const container = document.createElement('div')
       container.className =
-        'mermaid-diagram not-prose my-6 flex justify-center overflow-x-auto rounded-xl border border-border bg-background p-4'
+        'mermaid-diagram not-prose my-5 flex justify-center overflow-x-auto rounded-xl border border-border/80 bg-muted/20 px-4 py-4'
       block.replaceWith(container)
       return { container, raw: raw.trim() }
     })
@@ -174,9 +174,51 @@ const breadcrumbLd = {
         const isDark = document.documentElement.classList.contains('dark')
         mermaid.initialize({
           startOnLoad: false,
-          theme: isDark ? 'dark' : 'default',
+          theme: 'base',
           securityLevel: 'loose',
-          fontFamily: 'inherit'
+          fontFamily:
+            '"Geist Variable", ui-sans-serif, system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif',
+          flowchart: {
+            htmlLabels: true,
+            curve: 'basis',
+            nodeSpacing: 26,
+            rankSpacing: 34,
+            padding: 10,
+            useMaxWidth: true
+          },
+          themeVariables: isDark
+            ? {
+                darkMode: true,
+                background: 'transparent',
+                fontSize: '13px',
+                primaryColor: '#18181b',
+                primaryTextColor: '#f4f4f5',
+                primaryBorderColor: '#3f3f46',
+                secondaryColor: '#27272a',
+                secondaryTextColor: '#e4e4e7',
+                secondaryBorderColor: '#52525b',
+                tertiaryColor: '#09090b',
+                lineColor: '#71717a',
+                edgeLabelBackground: '#18181b',
+                clusterBkg: '#111113',
+                clusterBorder: '#27272a'
+              }
+            : {
+                darkMode: false,
+                background: 'transparent',
+                fontSize: '13px',
+                primaryColor: '#ffffff',
+                primaryTextColor: '#0f172a',
+                primaryBorderColor: '#cbd5e1',
+                secondaryColor: '#f8fafc',
+                secondaryTextColor: '#334155',
+                secondaryBorderColor: '#94a3b8',
+                tertiaryColor: '#f1f5f9',
+                lineColor: '#64748b',
+                edgeLabelBackground: '#ffffff',
+                clusterBkg: '#f8fafc',
+                clusterBorder: '#e2e8f0'
+              }
         })
         const stamp = Date.now()
         for (let i = 0; i < sources.length; i++) {
@@ -211,5 +253,22 @@ const breadcrumbLd = {
   .mermaid-diagram svg {
     max-width: 100%;
     height: auto;
+  }
+  .mermaid-diagram .node rect,
+  .mermaid-diagram .node polygon {
+    rx: 8px;
+    ry: 8px;
+    stroke-width: 1.25px !important;
+  }
+  .mermaid-diagram .cluster rect {
+    rx: 10px;
+    ry: 10px;
+    stroke-width: 1px !important;
+  }
+  .mermaid-diagram .edgePath .path {
+    stroke-width: 1.4px !important;
+  }
+  .mermaid-diagram .edgeLabel {
+    font-size: 11.5px !important;
   }
 </style>

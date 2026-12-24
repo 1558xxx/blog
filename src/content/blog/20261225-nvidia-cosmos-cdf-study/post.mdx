@@ -41,10 +41,11 @@ import TldrCard from '@/components/blog/TldrCard.astro'
 
 ```mermaid
 flowchart LR
-    A["原始异构数据<br/>(JSON 表 + 图像/点云)"] --> B["离线接入与理解层<br/>(统一模型 + 目录 + 索引)"]
-    B --> C["在线执行 Agent<br/>(自然语言 → SQL/几何 + 按需看图)"]
-    C --> D["Data-Juicer 加工<br/>(清洗/去重/VQA 合成)"]
-    D --> E["独立裁判验收交付"]
+    A["<b>原始多模态</b><br/>JSON + 图像/点云"] --> B["<b>离线理解层</b><br/>统一模型 + 索引"]
+    B --> C["<b>执行 Agent</b><br/>SQL/几何 + 看图"]
+    C --> D["<b>Data-Juicer</b><br/>清洗/去重/VQA"]
+    D --> E["<b>独立裁判</b><br/>验收交付"]
+    style C stroke:#0ea5e9,stroke-width:2px
 ```
 
 ---
@@ -56,13 +57,19 @@ NVIDIA 的方案只用**两个 Prompt**，就让一个单核心 Coding Agent（�
 以最贴近我项目的 **Use Case 1（自动驾驶训练场景生成）** 为例：
 
 ```mermaid
-flowchart LR
-    U["自然语言需求"] --> AG["单核心 Agent (读 SKILL.md)<br/>环境自检 + 编译参数 + 触发 Airflow"]
-    AG --> S1["Step 1: Cosmos Curator<br/>切片 + 过滤 + 时空向量 + Caption"]
-    S1 --> S2["Step 2: Dataset Search<br/>三层存储 + 混合检索"]
-    S2 --> S3["Step 3: Image2Video<br/>视觉重绘合成长尾"]
-    S3 --> S4["Step 4: Evaluator<br/>独立物理合理性裁判"]
+flowchart TB
+    U["自然语言需求"] --> AG["<b>单核心 Agent（读 SKILL.md）</b><br/>环境自检 · 编译参数 · 触发 Airflow DAG"]
+    subgraph DAG["确定性执行流水线（K8s + Airflow）"]
+      direction LR
+      S1["<b>1. Curator</b><br/>切片/过滤/向量"] --> S2["<b>2. Search</b><br/>三层混合检索"]
+      S2 --> S3["<b>3. Image2Video</b><br/>重绘合成长尾"]
+      S3 --> S4["<b>4. Evaluator</b><br/>物理合理性裁判"]
+    end
+    AG --> S1
     S4 --> OUT["可训练物理 AI 数据集"]
+    style AG stroke:#0ea5e9,stroke-width:2px
+    style S1 stroke:#0ea5e9,stroke-width:1.8px
+    style S2 stroke:#0ea5e9,stroke-width:1.8px
 ```
 
 > **最值得借鉴的架构取舍**：底层所有重活全部交给 **Kubernetes + Apache Airflow DAG** 确定性执行；Agent 只站在最上层当“参数编译器和指挥官”。能用确定性流水线解决的事，千万别丢进自由聊天的多 Agent 里徒增不稳定。
@@ -74,13 +81,15 @@ flowchart LR
 面对海量无标注车载长视频，`Cosmos Curator`（基于 Ray 流式管线）按 6 个环节把“原始大文件”整理成“结构化元数据 + 向量 + 干净短片段”：
 
 ```mermaid
-flowchart TD
-    R["1. 从 S3 流式拉取原始长视频"] --> SP["2. 解码切分<br/>(TransNetV2 镜头切换 / ~9s Clip)"]
-    SP --> TC["3. 统一转码 (标准 H.264 MP4)"]
-    TC --> FL["4. 双维度质量过滤<br/>(运动分 Motion + 美学分 Aesthetic)"]
-    FL --> EMB["5. 时空向量化 (Cosmos-Embed1)<br/>→ 跨模态检索 + 语义去重"]
-    FL --> CAP["6. VLM 自动描述 + 元数据打包<br/>(Clip ID / 时间戳 / URI / Caption)"]
-    EMB & CAP --> PQ["落盘 Apache Parquet / Lance"]
+flowchart LR
+    R["<b>1. S3 拉流</b><br/>原始长视频"] --> SP["<b>2. 解码切分</b><br/>TransNetV2 / ~9s"]
+    SP --> TC["<b>3. 统一转码</b><br/>H.264 MP4"]
+    TC --> FL["<b>4. 双维过滤</b><br/>运动分 + 美学分"]
+    FL --> EMB["<b>5. 时空向量</b><br/>检索 + 语义去重"]
+    FL --> CAP["<b>6. VLM 描述</b><br/>Caption + 元数据"]
+    EMB & CAP --> PQ["<b>Parquet / Lance</b><br/>结构化落盘"]
+    style FL stroke:#f59e0b,stroke-width:1.8px
+    style EMB stroke:#0ea5e9,stroke-width:1.8px
 ```
 
 这里面有 **2 个最容易踩坑、不能直接照抄的细节**：
@@ -108,10 +117,11 @@ flowchart TD
 
 ```mermaid
 flowchart TB
-    Q["多模态查询<br/>(文本 / 参考图 / 视频)"] --> CDS["混合检索与重排层 (CDS API)"]
-    CDS -->|"精确硬过滤<br/>(视角/时间/标签/全文)"| PG["结构化元数据层<br/>集群: PostgreSQL<br/>单机: SQLite + DuckDB/Parquet"]
-    CDS -->|"高维语义召回<br/>(时空 Embedding)"| VEC["向量数据库层<br/>集群: Milvus (cuVS)<br/>单机: 嵌入式 LanceDB"]
-    PG & VEC -->|"命中 Clip ID + URI"| S3["媒体对象存储层<br/>集群: S3 / MinIO<br/>单机: 本地 FS (抽象 URI)"]
+    Q["多模态查询（文本 / 参考图 / 视频）"] --> CDS["<b>混合检索与重排（CDS API）</b>"]
+    CDS -->|"精确硬过滤"| PG["<b>结构化元数据</b><br/>集群: PostgreSQL<br/>单机: SQLite + DuckDB"]
+    CDS -->|"时空语义召回"| VEC["<b>向量数据库</b><br/>集群: Milvus (cuVS)<br/>单机: 嵌入式 LanceDB"]
+    PG & VEC -->|"Clip ID + URI"| S3["<b>媒体对象存储</b><br/>集群: S3 / MinIO · 单机: 本地 URI"]
+    style CDS stroke:#0ea5e9,stroke-width:2px
 ```
 
 下面按每一层只讲**最核心的选型判断**，怕打断节奏的底层原理我都折进了折叠卡片里，需要时随时点开看。
@@ -158,13 +168,17 @@ HDFS 是传统大数据时代的**存算一体**架构，在 AI/多模态场景�
 3. **混合过滤必须避开两个坑**：简单做“后过滤”或“朴素预过滤”，在稀有条件（如仅占 1% 的夜间画面）下都会导致召回崩盘，必须选原生支持**标量位图 + 图遍历桥接**的引擎。
 
 ```mermaid
-flowchart LR
-    subgraph Post["后过滤 (易崩盘)"]
-        P1["先全库搜 Top-100"] --> P2["再滤'夜间(1%)'"] --> P3["可能剩 0 条！"]
+flowchart TB
+    subgraph Post["❌ 后过滤（易崩盘）"]
+      direction LR
+      P1["全库搜 Top-100"] --> P2["再滤夜间 (1%)"] --> P3["可能剩 0 条"]
     end
-    subgraph Hyb["现代融合过滤 (Milvus / Qdrant / ACORN)"]
-        H1["标量倒排生成位图"] --> H2["图遍历动态桥接无效节点<br/>(候选极小时切精确扫描)"] --> H3["高召回 + 低延迟"]
+    subgraph Hyb["✅ 现代融合过滤（Milvus / Qdrant / ACORN）"]
+      direction LR
+      H1["标量位图"] --> H2["图遍历动态桥接"] --> H3["高召回 + 低延迟"]
     end
+    style P3 stroke:#ef4444,stroke-width:1.8px
+    style H3 stroke:#10b981,stroke-width:1.8px
 ```
 
 <Collapse title='延伸补充：什么是“把向量索引卸载到 GPU（CAGRA）”与“标量融合过滤（ACORN）”？'>

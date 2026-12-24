@@ -41,10 +41,11 @@ Here is my local stack for comparison:
 
 ```mermaid
 flowchart LR
-    A["Raw Heterogeneous Data<br/>(JSON Tables + Images/Point Clouds)"] --> B["Offline Ingestion Layer<br/>(Unified Schema + Catalog + Index)"]
-    B --> C["Online Execution Agent<br/>(NL -> SQL/Geometry + On-Demand VLM)"]
-    C --> D["Data-Juicer Processing<br/>(Cleaning / Dedup / VQA Synthesis)"]
-    D --> E["Independent Judge & Delivery"]
+    A["<b>Raw Multimodal</b><br/>JSON + Images/LiDAR"] --> B["<b>Offline Index</b><br/>Unified Schema"]
+    B --> C["<b>Execution Agent</b><br/>SQL/Geo + VLM"]
+    C --> D["<b>Data-Juicer</b><br/>Clean/Dedup/VQA"]
+    D --> E["<b>Judge</b><br/>Verify & Deliver"]
+    style C stroke:#0ea5e9,stroke-width:2px
 ```
 
 ---
@@ -54,13 +55,19 @@ flowchart LR
 NVIDIA uses **two prompts** to let a single Coding Agent (reading repository `SKILL.md` specs) run environment checks, deploy infrastructure, and orchestrate 6 modular skills.
 
 ```mermaid
-flowchart LR
-    U["Natural Language Request"] --> AG["Single Core Agent (SKILL.md)<br/>Env Check + Compile Params + Trigger Airflow"]
-    AG --> S1["Step 1: Cosmos Curator<br/>Clipping + Filter + Spatiotemporal Embed + Caption"]
-    S1 --> S2["Step 2: Dataset Search<br/>3-Tier Storage + Hybrid Retrieval"]
-    S2 --> S3["Step 3: Image2Video<br/>Visual Re-rendering for Long-Tail"]
-    S3 --> S4["Step 4: Evaluator<br/>Independent Physics Judge"]
+flowchart TB
+    U["Natural Language Request"] --> AG["<b>Single Core Agent (SKILL.md)</b><br/>Env Check · Compile Params · Trigger Airflow"]
+    subgraph DAG["Deterministic Pipeline (K8s + Airflow)"]
+      direction LR
+      S1["<b>1. Curator</b><br/>Clip/Filter/Embed"] --> S2["<b>2. Search</b><br/>3-Tier Hybrid"]
+      S2 --> S3["<b>3. Image2Video</b><br/>Long-Tail Synth"]
+      S3 --> S4["<b>4. Evaluator</b><br/>Physics Judge"]
+    end
+    AG --> S1
     S4 --> OUT["Training-Ready Physical AI Dataset"]
+    style AG stroke:#0ea5e9,stroke-width:2px
+    style S1 stroke:#0ea5e9,stroke-width:1.8px
+    style S2 stroke:#0ea5e9,stroke-width:1.8px
 ```
 
 > **Core architectural takeaway**: Every deterministic heavy step runs inside **Kubernetes + Apache Airflow DAGs**. The Agent sits on top solely as a parameter compiler and orchestrator.
@@ -72,13 +79,15 @@ flowchart LR
 `Cosmos Curator` (built on Ray streaming pipelines) turns raw driving footage into structured metadata + embeddings + clean clips across 6 stages:
 
 ```mermaid
-flowchart TD
-    R["1. Stream Raw Long Videos from S3"] --> SP["2. Decode & Split<br/>(TransNetV2 Shot Detection / ~9s Clips)"]
-    SP --> TC["3. Transcode (Standard H.264 MP4)"]
-    TC --> FL["4. Dual Quality Filtering<br/>(Motion Score + Aesthetic Score)"]
-    FL --> EMB["5. Spatiotemporal Embedding (Cosmos-Embed1)<br/>-> Cross-Modal Search + Semantic Dedup"]
-    FL --> CAP["6. VLM Auto-Captioning + Metadata Binding<br/>(Clip ID / Timestamp / URI / Caption)"]
-    EMB & CAP --> PQ["Write to Apache Parquet / Lance"]
+flowchart LR
+    R["<b>1. S3 Stream</b><br/>Raw Video"] --> SP["<b>2. Split</b><br/>TransNetV2 / ~9s"]
+    SP --> TC["<b>3. Transcode</b><br/>H.264 MP4"]
+    TC --> FL["<b>4. Filter</b><br/>Motion + Aesthetic"]
+    FL --> EMB["<b>5. Embed</b><br/>Search + Dedup"]
+    FL --> CAP["<b>6. Caption</b><br/>VLM + Meta"]
+    EMB & CAP --> PQ["<b>Parquet / Lance</b><br/>Persist"]
+    style FL stroke:#f59e0b,stroke-width:1.8px
+    style EMB stroke:#0ea5e9,stroke-width:1.8px
 ```
 
 Two practical details you **cannot copy blindly**:
@@ -102,10 +111,11 @@ Two practical details you **cannot copy blindly**:
 
 ```mermaid
 flowchart TB
-    Q["Multimodal Query<br/>(Text / Image / Video)"] --> CDS["Hybrid Retrieval & Reranking (CDS API)"]
-    CDS -->|"Exact Hard Filters<br/>(Camera/Time/Tags/FTS)"| PG["Structured Metadata Tier<br/>Cluster: PostgreSQL<br/>Local: SQLite + DuckDB/Parquet"]
-    CDS -->|"High-Dim Semantic Recall<br/>(Spatiotemporal Embeddings)"| VEC["Vector Database Tier<br/>Cluster: Milvus (cuVS)<br/>Local: Embedded LanceDB"]
-    PG & VEC -->|"Matched Clip ID + URI"| S3["Media Object Storage<br/>Cluster: S3 / MinIO<br/>Local: Filesystem (Abstract URI)"]
+    Q["Multimodal Query (Text / Image / Video)"] --> CDS["<b>Hybrid Retrieval & Reranking (CDS API)</b>"]
+    CDS -->|"Hard Filters"| PG["<b>Structured Metadata</b><br/>Cluster: PostgreSQL<br/>Local: SQLite + DuckDB"]
+    CDS -->|"Semantic Recall"| VEC["<b>Vector Database</b><br/>Cluster: Milvus (cuVS)<br/>Local: Embedded LanceDB"]
+    PG & VEC -->|"Clip ID + URI"| S3["<b>Media Storage</b><br/>Cluster: S3 / MinIO · Local: URI"]
+    style CDS stroke:#0ea5e9,stroke-width:2px
 ```
 
 ### Tier 1: Media Storage — S3 / MinIO by Default, Abstract URI Locally
@@ -133,13 +143,17 @@ In production clusters, **PostgreSQL** dominates MySQL because one engine covers
 Multimodal queries almost always combine **scalar hard filters** (`night` + `front_camera`) with **vector recall** (`pedestrian crossing`). **FAISS** is an in-memory library lacking persistence and concurrent CRUD; for single-node multimodal projects, disk-backed **embedded LanceDB** wins on zero-ops and low RAM, while billion-scale clusters run **Milvus + NVIDIA cuVS (CAGRA)**.
 
 ```mermaid
-flowchart LR
-    subgraph Post["Post-filtering (Recall Collapse)"]
-        P1["Search Top-100"] --> P2["Filter 'night (1%)'"] --> P3["Often 0 hits left!"]
+flowchart TB
+    subgraph Post["❌ Post-filtering (Recall Collapse)"]
+      direction LR
+      P1["Search Top-100"] --> P2["Filter night (1%)"] --> P3["Often 0 hits"]
     end
-    subgraph Hyb["Fused Filtering (Milvus / Qdrant / ACORN)"]
-        H1["Scalar Inverted Bitmap"] --> H2["Dynamic Graph Bridging<br/>(Exact scan if tiny set)"] --> H3["High Recall + Low Latency"]
+    subgraph Hyb["✅ Fused Filtering (Milvus / Qdrant / ACORN)"]
+      direction LR
+      H1["Scalar Bitmap"] --> H2["Dynamic Graph Bridge"] --> H3["High Recall + Fast"]
     end
+    style P3 stroke:#ef4444,stroke-width:1.8px
+    style H3 stroke:#10b981,stroke-width:1.8px
 ```
 
 <Collapse title='Deep Dive: GPU Vector Offloading (CAGRA) & Fused Scalar Filtering (ACORN)'>
