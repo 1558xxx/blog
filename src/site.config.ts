@@ -122,9 +122,9 @@ export const integ: IntegrationUserConfig = {
     }
   },
   waline: {
-    // 已默认关闭原博主的 Waline 评论服务；如需评论功能，部署你自己的 Waline 后将 enable 改为 true 并填写 server
-    enable: false,
-    server: '',
+    // 已接入你自己的免费 Waline 评论服务（Vercel + Neon PostgreSQL），支持访客免登录匿名留言
+    enable: true,
+    server: 'https://waline-six-red.vercel.app',
     additionalConfigs: {
       pageview: false,
       comment: false
