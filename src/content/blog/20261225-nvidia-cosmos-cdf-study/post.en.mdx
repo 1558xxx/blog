@@ -1,6 +1,6 @@
 ---
 title: 'NVIDIA Cosmos Data Factory: Video Curation & 3-Tier Storage'
-description: 'Study notes on NVIDIA Cosmos Data Factory: video curation, spatiotemporal embeddings, 3-tier storage selection, and nuScenes benchmarks.'
+description: 'Study notes on NVIDIA Cosmos Data Factory: video curation, spatiotemporal embeddings, 5 metadata yardsticks, 3 vector DB dimensions, and nuScenes benchmarks.'
 publishDate: 2026-12-25
 tocDepth: 2
 language: 'English'
@@ -19,25 +19,23 @@ import { Collapse } from 'astro-pure/user'
 import TldrCard from '@/components/blog/TldrCard.astro'
 
 <TldrCard>
-  - **One Agent as orchestrator, deterministic pipelines for heavy lifting**: NVIDIA CDF uses a single Coding Agent reading `SKILL.md` to compile parameters and trigger Airflow DAGs—no chatty multi-agent swarms.
-  - **Don't copy generic quality filters blindly**: Dropping low-motion or low-aesthetic clips wipes out rare autonomous-driving long-tail cases (yielding to pedestrians at red lights, night glare).
+  - **One Agent as orchestrator, deterministic pipelines for heavy lifting**: NVIDIA CDF uses a single Coding Agent reading `SKILL.md` to run env checks, compile parameters, and trigger Airflow DAGs.
+  - **Don't copy generic quality filters blindly**: Dropping low-motion or low-aesthetic clips wipes out rare autonomous-driving long-tail cases (yielding at red lights, night glare).
   - **Isomorphic 3-tier storage**: Production uses `S3/MinIO + PostgreSQL + Milvus`; a single-machine build stays isomorphic with zero ops via `Local URI + SQLite/DuckDB + Embedded LanceDB`.
   - **Local benchmark proof**: On `nuScenes-v1.0-mini`, DuckDB+Parquet ran a complex cross-frame self-join nearly **8x faster** than SQLite (`23.81 ms` vs `187.68 ms`) while shrinking disk usage **30x** (`1.04 MB`).
 </TldrCard>
 
 While building a **data-production Agent for multimodal long-tail scenarios**, I hit a concrete bottleneck: *before running downstream cleaning, how should scattered raw multimodal assets be organized, and what storage stack should back them?*
 
-With that question in mind, I studied NVIDIA's November 2026 post, *[Build Training-Ready Physical AI Datasets with Two Prompts in NVIDIA Cosmos](https://developer.nvidia.com/blog/build-training-ready-physical-ai-datasets-with-two-prompts-in-nvidia-cosmos/)* (**NVIDIA Cosmos Data Factory / CDF**). Given my single-machine compute budget, I skip video generation and simulation here and focus strictly on **Step 1 (Raw Video Integration)** and **Step 2 (Semantic Retrieval & 3-Tier Storage Selection)**—comparing NVIDIA's production design against my own trade-offs.
+With that question in mind, I studied NVIDIA's November 2026 post, *[Build Training-Ready Physical AI Datasets with Two Prompts in NVIDIA Cosmos](https://developer.nvidia.com/blog/build-training-ready-physical-ai-datasets-with-two-prompts-in-nvidia-cosmos/)* (**NVIDIA Cosmos Data Factory / CDF**). Given my single-machine compute budget, I focus strictly on **Step 1 (Raw Video Integration)** and **Step 2 (Semantic Retrieval & 3-Tier Storage Selection)**—preserving the full engineering selection framework alongside my own trade-offs and local benchmarks.
 
 ---
 
 ## 1. Context: Where My Project Got Stuck
 
-Here is my local stack for comparison:
-
 - **Raw data**: `nuScenes-v1.0-mini` (13 relational JSON annotation/pose/calibration tables + 6 camera views + LiDAR/Radar point clouds).
 - **Downstream processing**: Alibaba's open-source **Data-Juicer** (200+ multimodal cleaning, dedup, and synthesis operators).
-- **Goal**: Given a natural-language long-tail request (e.g., *"nighttime scenes where a pedestrian crosses the road and distance decreases"*), understand available data and gaps, retrieve and verify target frames, then hand off to Data-Juicer to produce traceable VLM training data.
+- **Goal**: Given a natural-language long-tail request (e.g., *"nighttime scenes where a pedestrian crosses the road and distance decreases"*), understand available assets and gaps, retrieve and verify target frames, then hand off to Data-Juicer to produce traceable VLM training data.
 
 ```mermaid
 flowchart LR
@@ -50,9 +48,14 @@ flowchart LR
 
 ---
 
-## 2. Big Picture: Why NVIDIA CDF Uses Only One Core Agent
+## 2. Big Picture: End-to-End CDF Pipeline & Single-Agent Role
 
-NVIDIA uses **two prompts** to let a single Coding Agent (reading repository `SKILL.md` specs) run environment checks, deploy infrastructure, and orchestrate 6 modular skills.
+NVIDIA uses **two prompts** to let a single Coding Agent (reading repository `SKILL.md` specs) run environment checks, deploy infrastructure, and orchestrate 6 modular skills. For **Use Case 1 (Autonomous Driving)**, the data flows through 4 steps:
+
+1. **Curator**: Split raw videos into clips, filter quality, and extract captions + spatiotemporal embeddings.
+2. **Dataset Search**: Search structured metadata + embeddings via natural language to retrieve target scenes.
+3. **Image2Video**: Re-render real driving footage (e.g., turning daytime into nighttime) to synthesize rare long-tail data.
+4. **Evaluator**: Because generated videos often break physics (e.g., cars driving backwards or violating motion laws), an independent judge verifies physical plausibility before admitting clips into the training set.
 
 ```mermaid
 flowchart TB
@@ -60,7 +63,7 @@ flowchart TB
     subgraph DAG["Deterministic Pipeline (K8s + Airflow)"]
       direction LR
       S1["<b>1. Curator</b><br/>Clip/Filter/Embed"] --> S2["<b>2. Search</b><br/>3-Tier Hybrid"]
-      S2 --> S3["<b>3. Image2Video</b><br/>Long-Tail Synth"]
+      S2 --> S3["<b>3. Image2Video</b><br/>Day-to-Night Synth"]
       S3 --> S4["<b>4. Evaluator</b><br/>Physics Judge"]
     end
     AG --> S1
@@ -70,13 +73,11 @@ flowchart TB
     style S2 stroke:#0ea5e9,stroke-width:1.8px
 ```
 
-> **Core architectural takeaway**: Every deterministic heavy step runs inside **Kubernetes + Apache Airflow DAGs**. The Agent sits on top solely as a parameter compiler and orchestrator.
-
 ---
 
 ## 3. Step 1 Deep Dive: Turning Raw Long Videos into Clean Assets
 
-`Cosmos Curator` (built on Ray streaming pipelines) turns raw driving footage into structured metadata + embeddings + clean clips across 6 stages:
+`Cosmos Curator` (Ray streaming pipeline) turns raw driving footage into clean clips + metadata + embeddings in 6 stages:
 
 ```mermaid
 flowchart LR
@@ -90,57 +91,74 @@ flowchart LR
     style EMB stroke:#0ea5e9,stroke-width:1.8px
 ```
 
-Two practical details you **cannot copy blindly**:
+### 1. Clipping & Metadata Binding
+- A 60-second raw video often contains 10+ seconds of redundant frames. **TransNetV2** (shot detection) or fixed ~9s windows split it into consistent **Clips** transcoded to H.264 MP4.
+- Each clean clip gets a unique `clip_id` bound to two assets: **spatiotemporal embeddings** and **VLM captions + structured metadata** (timestamps, source URIs) written to **Parquet / Lance**.
 
-### 1. Quality Filtering: Don't Use Generic Photography Thresholds
+### 2. Quality Filtering: Don't Copy Generic Thresholds Blindly
 
-| Filter | Mechanism | Generic Drop Rule | Trade-Off for Driving Long-Tail |
+| Filter | Mechanism | Drop Rule | Trade-Off for Driving Long-Tail |
 | :--- | :--- | :--- | :--- |
-| **Motion Score** | Lightweight displacement or **dense optical flow** (global mean + patch thresholds so small moving objects aren't averaged out). | Too low = static; too high = motion blur. | **Never blindly drop low-motion clips!** Stopping at a red light while a pedestrian crosses has low global motion yet high long-tail value. |
-| **Aesthetic Score** | Uniform sampling (2–3 fps) → visual encoder → regression score (1–10). | Drop blurry / low-quality clips. | **Relax the threshold!** Nighttime and wet-road glare naturally score low aesthetically—strict cutoffs delete the rarest samples. |
+| **Motion Score** | Lightweight displacement or **dense optical flow** tracking per-pixel motion using both **global mean** and **patch thresholds** (so a car passing in the corner of a static frame isn't averaged out). | Too low = static/empty; too high = severe shake/blur. | **Never blindly drop low-motion clips!** Stopping at a red light while a pedestrian crosses has near-zero global motion yet high long-tail value. |
+| **Aesthetic Score** | Uniform sampling (2–3 fps) → visual encoder → regression head (1–10) → threshold filter. | Drop blurry / low-quality clips. | **Relax the threshold!** Nighttime and wet-road glare naturally score low aesthetically—strict cutoffs delete the rarest samples. |
 
-### 2. Spatiotemporal Embeddings: Why MD5 Deduplication Fails on Video
-
-**Cosmos-Embed1** does not embed a single frame—it packs consecutive frames into **3D spatiotemporal patches** via a Video Transformer, encoding *"who is moving, how, and in what scene"* into one vector space. This unlocks both **cross-modal semantic search** (matching query vector $Q$) and **semantic deduplication**: MD5 hashes fail whenever a single pixel or lighting condition shifts, whereas near-identical highway cruising clips cluster tightly in embedding space and can be pruned cleanly.
+### 3. Spatiotemporal Embeddings & Semantic Deduplication
+**Cosmos-Embed1** encodes consecutive frames (1–5+ frames) as **3D spatiotemporal patches** via a Video Transformer, compressing *"who is moving, how, and in what scene"* into one vector space:
+1. **Cross-modal search**: Encode text queries into vector $Q$ to retrieve Top-K clips in milliseconds.
+2. **Semantic deduplication**: Driving logs are packed with near-identical highway cruising clips. **MD5 file hashes fail** because even a 1-pixel or lighting change produces a completely different hash; in embedding space, similar clips cluster tightly and can be pruned by cosine distance.
 
 ---
 
-## 4. Step 2 Deep Dive: 3-Tier Database Selection (with Local Benchmarks)
+## 4. Step 2 Deep Dive: Hybrid Search & 3-Tier Database Selection
 
-`Cosmos Dataset Search` pairs structured hard filters with vector recall across three tiers:
+`Cosmos Dataset Search` handles multimodal queries (text / image / video / multi-frame) via structured hard filtering → Milvus vector recall → **reranking** → outputting `clip_id` + object URIs.
 
 ```mermaid
 flowchart TB
-    Q["Multimodal Query (Text / Image / Video)"] --> CDS["<b>Hybrid Retrieval & Reranking (CDS API)</b>"]
-    CDS -->|"Hard Filters"| PG["<b>Structured Metadata</b><br/>Cluster: PostgreSQL<br/>Local: SQLite + DuckDB"]
-    CDS -->|"Semantic Recall"| VEC["<b>Vector Database</b><br/>Cluster: Milvus (cuVS)<br/>Local: Embedded LanceDB"]
-    PG & VEC -->|"Clip ID + URI"| S3["<b>Media Storage</b><br/>Cluster: S3 / MinIO · Local: URI"]
+    Q["Multimodal Query (Text / Image / Video / Multi-Frame)"] --> CDS["<b>Hybrid Retrieval & Reranking (CDS API)</b>"]
+    CDS -->|"1. Hard Filters"| PG["<b>Structured Metadata</b><br/>Cluster: PostgreSQL<br/>Local: SQLite + DuckDB"]
+    CDS -->|"2. Semantic Recall"| VEC["<b>Vector Database</b><br/>Cluster: Milvus (cuVS)<br/>Local: Embedded LanceDB"]
+    PG & VEC -->|"3. Reranked Clip ID + URI"| S3["<b>Media Storage</b><br/>Cluster: S3 / MinIO · Local: URI"]
     style CDS stroke:#0ea5e9,stroke-width:2px
 ```
 
 ### Tier 1: Media Storage — S3 / MinIO by Default, Abstract URI Locally
-
-**S3 / MinIO** decouples storage from compute and streams byte ranges directly into GPUs; MinIO is 100% S3-compatible on-prem. Locally, I keep 5.5 GB `nuScenes-mini` on disk behind an abstract `storage_root` URI so moving to `s3://` requires zero code changes.
+- **S3 byte-range streaming**: Built-in S3 clients stream just a few seconds directly into GPUs without downloading hundreds of GBs to local disk.
+- **Why MinIO matters**: Automakers and enterprises keep sensitive data on-prem while exposing 100% S3-compatible APIs—migrating to public cloud later requires only config/key changes with zero code edits.
+- **My local setup**: Keep 5.5 GB `nuScenes-mini` on local disk behind an abstract `storage_root` URI so switching to `s3://` requires zero code changes.
 
 <Collapse title='Deep Dive: Why Big Tech Moved Away from HDFS for Multimodal AI'>
 
-HDFS couples storage and compute, bringing three major headaches: (1) heavy Hadoop/Java cluster ops just to store media; (2) friction with stateless K8s GPU autoscaling; and (3) the **small-file disaster**, where millions of individual frames exhaust `NameNode` RAM.
+HDFS couples storage and compute, bringing three major headaches: (1) heavy Hadoop/Java cluster ops just to store media; (2) friction with stateless K8s GPU autoscaling; and (3) the **small-file disaster**, where millions of individual frames exhaust `NameNode` RAM and leave expensive GPUs idling on metadata lookups.
 
 </Collapse>
 
-### Tier 2: Structured Metadata — PostgreSQL for Clusters, SQLite + DuckDB Locally
+### Tier 2: Structured Metadata — 5 Engineering Yardsticks
+1. **Workload profile (OLTP vs. OLAP)**: High-frequency single-row state updates/tagging vs. wide-table 3D annotation scans and cross-frame self-joins.
+2. **Row vs. Column physics**: Row stores (PostgreSQL / MySQL / SQLite) excel at single-row CRUD; column stores (ClickHouse / DuckDB + Parquet) excel at wide scans and joins, while single-row updates are expensive.
+   > **My local benchmark on `nuScenes-v1.0-mini` (13 raw JSON files, 31.75 MB)**:
+   > - **Simple filter (Q2)**: SQLite **0.58 ms** vs. DuckDB `4.72 ms`.
+   > - **Cross-frame self-join (Q3: nighttime + pedestrian distance shrinking > 0.5m)**: SQLite spiked to **187.68 ms**, while DuckDB + Parquet finished in **23.81 ms (~8x faster)** and Zstd Parquet shrank disk usage **30x** to **1.04 MB**.
+3. **Architecture convergence (Why PostgreSQL beats MySQL)**: Avoid a fragile spiderweb of synced services—PostgreSQL covers `JSONB` indexing, native full-text search, **PostGIS** spatial queries, and sub-million `pgvector` in one engine.
+4. **Scale & concurrency boundary**: Standalone PostgreSQL is over-engineering for a single local writer—embedded SQLite + DuckDB has zero ops until multi-service concurrent writes hit file-lock limits.
+5. **Zero-copy ecosystem**: DuckDB + Parquet/Arrow aligns natively with Ray, HuggingFace, and Data-Juicer, eliminating expensive JSON serialization hops.
 
-The core split is **OLTP (row store for single-row state updates)** vs. **OLAP (column store for wide analytical scans)**.
+<Collapse title='Quick Reference: PostgreSQL vs. SQLite vs. DuckDB'>
 
-> **My local benchmark on `nuScenes-v1.0-mini` (13 raw JSON files, 31.75 MB)**:
-> - **Simple single-table filter (Q2)**: SQLite **0.58 ms** vs. DuckDB `4.72 ms`.
-> - **Complex cross-frame self-join (Q3: nighttime + pedestrian distance shrinking > 0.5m)**: SQLite spiked to **187.68 ms**, while DuckDB + Parquet finished in **23.81 ms (~8x faster)** and Zstd Parquet shrank disk footprint **30x** to **1.04 MB**.
+| Dimension | PostgreSQL (Standalone) | SQLite (Embedded Row) | DuckDB (Embedded Column) |
+| :--- | :--- | :--- | :--- |
+| **Process** | Background daemon via TCP | In-process `.db` file | In-process `.parquet` reader |
+| **Concurrency** | **Row-level locks** for multi-service writes | Single writer, multi-reader | Single writer, analytics-focused |
+| **Ops Cost** | Requires deployment & monitoring | Zero ops | Zero ops |
+| **Best Fit** | Multi-service production clusters | Local task ledger & point lookups | Local cross-frame joins & profiling |
 
-In production clusters, **PostgreSQL** dominates MySQL because one engine covers `JSONB` indexing, native full-text search, PostGIS spatial queries, and sub-million `pgvector`—preventing a fragile spiderweb of synced services. Meanwhile, **DuckDB + Parquet/Arrow** gives zero-copy alignment with Ray, HuggingFace, and Data-Juicer.
+</Collapse>
 
-### Tier 3: Vector Database — Hybrid Filtering Is the Make-or-Break Line
-
-Multimodal queries almost always combine **scalar hard filters** (`night` + `front_camera`) with **vector recall** (`pedestrian crossing`). **FAISS** is an in-memory library lacking persistence and concurrent CRUD; for single-node multimodal projects, disk-backed **embedded LanceDB** wins on zero-ops and low RAM, while billion-scale clusters run **Milvus + NVIDIA cuVS (CAGRA)**.
+### Tier 3: Vector Database — 4 Pain Points & 3 Selection Dimensions
+Multimodal retrieval faces **4 real pain points**: mandatory structured filtering, high RAM cost for 1024-dim vectors + graph indexes, continuous dynamic CRUD, and huge scale spans (10K to 1B+). Selection hinges on **3 dimensions**:
+1. **Library vs. Database**: **FAISS** is an in-memory ANN library without persistence, complex metadata filtering, or concurrent CRUD—great for experiments, not as a production database.
+2. **Storage medium & GPU acceleration**: Pure in-memory HNSW (Chroma/`pgvector`, sub-million) vs. disk-backed columnar (**LanceDB**, low RAM, zero daemon, ideal for local/mid-scale multimodal) vs. GPU-accelerated (**Milvus + NVIDIA cuVS CAGRA**, billion-scale clusters).
+3. **Hybrid filtering**: Post-filtering collapses recall on rare scalar slices (1% night → 0 hits); naive pre-filtering creates disconnected islands in HNSW graphs. Modern engines use **scalar bitmaps + dynamic graph bridging**.
 
 ```mermaid
 flowchart TB
@@ -159,7 +177,7 @@ flowchart TB
 <Collapse title='Deep Dive: GPU Vector Offloading (CAGRA) & Fused Scalar Filtering (ACORN)'>
 
 - **CAGRA (IEEE ICDE 2024)**: Traditional HNSW relies on random CPU memory jumps and can take days to build at billion scale. NVIDIA's `cuVS` CAGRA offloads graph construction and distance computation onto GPU parallelism for an order-of-magnitude speedup.
-- **ACORN (ACM SIGMOD 2024)**: Naive pre-filtering leaves the surviving 1% nodes as disconnected islands in an HNSW graph. Modern engines use scalar bitmaps plus dynamic two-hop graph bridging to keep both recall and latency intact.
+- **ACORN (ACM SIGMOD 2024)**: Naive pre-filtering leaves the surviving 1% nodes as disconnected islands in an HNSW graph. Modern engines use scalar bitmaps plus dynamic two-hop graph bridging (falling back to exact scan on tiny sets) to preserve both recall and latency.
 
 </Collapse>
 
@@ -180,5 +198,5 @@ flowchart TB
 1. Nakul Arora, *Build Training-Ready Physical AI Datasets with Two Prompts in NVIDIA Cosmos*, **NVIDIA Technical Blog**, Nov 18, 2026. [Article](https://developer.nvidia.com/blog/build-training-ready-physical-ai-datasets-with-two-prompts-in-nvidia-cosmos/)
 2. NVIDIA Open-Source Repos: [cdf-orchestration](https://github.com/NVIDIA/cdf-orchestration) · [cosmos-curator](https://github.com/NVIDIA/cosmos-curator) · [cosmos-dataset-search](https://github.com/NVIDIA-Omniverse-blueprints/cosmos-dataset-search) · [cosmos-evaluator](https://github.com/NVIDIA/cosmos-evaluator)
 3. James Jie Pan et al., *Survey of Vector Database Management Systems*, **The VLDB Journal** (2024).
-4. *CAGRA* (**IEEE ICDE 2024**) · *ACORN* (**ACM SIGMOD 2024**) · *VecBench* (**ACM SIGMOD 2026**).
+4. *CAGRA* (**IEEE ICDE 2024**, arXiv:2308.15136) · *ACORN* (**ACM SIGMOD 2024**) · *VecBench* (**ACM SIGMOD 2026**).
 5. *Agent-First Data Systems* (**CIDR 2026**) · *Lakebase* (**VLDB 2026**).
