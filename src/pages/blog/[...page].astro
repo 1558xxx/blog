@@ -12,7 +12,9 @@ import config from '@/site-config'
 export const prerender = true
 
 export const getStaticPaths = (async ({ paginate }) => {
-  const collections = sortMDByDate(await getBlogCollection())
+  const collections = sortMDByDate(await getBlogCollection()).sort(
+    (a, b) => Number(Boolean(b.data.pinned)) - Number(Boolean(a.data.pinned))
+  )
   const uniqueTags = getUniqueTags(collections)
   const collectionsCount = collections.length
   return paginate(collections, {

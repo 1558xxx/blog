@@ -38,7 +38,11 @@ const tools = ['Git', 'VS Code', 'Linux', 'Docker']
 
 const MAX_POSTS = 5
 const allPosts = await getBlogCollection()
-const allPostsByDate = sortMDByDate(allPosts).slice(0, MAX_POSTS)
+const sortedPosts = sortMDByDate(allPosts).sort(
+  (a, b) => Number(Boolean(b.data.pinned)) - Number(Boolean(a.data.pinned))
+)
+const pinnedPosts = sortedPosts.filter((p) => p.data.pinned)
+const allPostsByDate = sortedPosts.slice(0, MAX_POSTS)
 
 const MAX_NOTES = 4
 const noteTypeLabels: Record<string, string> = {
@@ -93,8 +97,8 @@ const latestTalk = talks[0]
         </div>
       </div>
 
-      {/* 联系入口 */}
-      <div class='flex flex-row gap-3' data-jojo-piece='connect'>
+      {/* 联系入口 + 置顶文章快捷入口 */}
+      <div class='flex flex-wrap justify-center gap-3' data-jojo-piece='connect'>
         <a
           href='/contact'
           class='flex flex-row items-center gap-x-3 rounded-full border bg-background px-4 py-2 text-sm shadow-sm transition-shadow hover:shadow-md'
@@ -107,6 +111,23 @@ const latestTalk = talks[0]
           </span>
           <p class='font-medium text-muted-foreground'>Contact Me</p>
         </a>
+        {
+          pinnedPosts.map((post) => (
+            <a
+              href={`/blog/${post.id}`}
+              data-astro-prefetch
+              class='group flex flex-row items-center gap-x-2 rounded-full border border-primary/40 bg-primary/5 px-4 py-2 text-sm font-medium text-foreground shadow-sm transition-all hover:border-primary hover:bg-primary/10 hover:shadow-md'
+            >
+              <span class='rounded-full bg-primary/15 px-2 py-0.5 text-xs font-semibold text-primary'>
+                置顶
+              </span>
+              <span>{post.data.title}</span>
+              <span class='text-muted-foreground transition-transform group-hover:translate-x-0.5'>
+                →
+              </span>
+            </a>
+          ))
+        }
       </div>
     </section>
 

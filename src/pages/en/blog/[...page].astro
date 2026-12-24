@@ -14,11 +14,14 @@ export const prerender = true
 export const getStaticPaths = (async ({ paginate }) => {
   const collections = (await getCollection('blogEn'))
     .filter((p) => (import.meta.env.PROD ? !p.data.draft : true))
-    .sort(
-      (a, b) =>
+    .sort((a, b) => {
+      const pinDiff = Number(Boolean(b.data.pinned)) - Number(Boolean(a.data.pinned))
+      if (pinDiff !== 0) return pinDiff
+      return (
         +new Date(b.data.updatedDate ?? b.data.publishDate) -
         +new Date(a.data.updatedDate ?? a.data.publishDate)
-    )
+      )
+    })
   const uniqueTags = [...new Set(collections.flatMap((p) => p.data.tags))]
   const collectionsCount = collections.length
   return paginate(collections, {

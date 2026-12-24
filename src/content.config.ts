@@ -37,6 +37,7 @@ const blogSchema = ({ image }: SchemaContext) =>
     tocDepth: z.number().int().min(2).max(6).optional(),
     tocLabels: z.record(z.string(), z.string()).optional(),
     draft: z.boolean().default(false),
+    pinned: z.boolean().default(false),
     comment: z.boolean().default(true)
   })
 
