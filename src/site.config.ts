@@ -122,9 +122,9 @@ export const integ: IntegrationUserConfig = {
     }
   },
   waline: {
-    // 已接入你自己的免费 Waline 评论服务（Vercel + Neon PostgreSQL），支持访客免登录匿名留言
+    // 已接入你自己的独立子域名 Waline 评论服务（Vercel 新加坡 sin1 + Neon 新加坡 PostgreSQL），支持免登录匿名留言
     enable: true,
-    server: 'https://waline-six-red.vercel.app',
+    server: 'https://waline.qingfengblog.top',
     additionalConfigs: {
       pageview: false,
       comment: false
