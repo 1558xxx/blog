@@ -180,9 +180,9 @@ class TaskState:
 <span id='step-07'></span>
 ## Step 07｜混合检索（Hybrid Retrieval）
 
-**目标**：实现 $S = \alpha S_{\text{semantic}} + \beta S_{\text{recency}} + \gamma S_{\text{importance}}$，看每一项的真实贡献。
+**目标**：实现 `S = α·S_semantic + β·S_recency + γ·S_importance`，看每一项的真实贡献。
 
-把所有活跃记忆的三项得分拼成 `[N, 3]` 张量，再与权重向量 `[alpha, beta, gamma]` 做一次矩阵乘法即得总分（其中时间衰减 $S_{\text{recency}} = 0.5^{\text{age} / \text{half\_life}}$，并支持可选 `mmr_lambda` 多样性重排）。
+把所有活跃记忆的三项得分拼成 `[N, 3]` 张量，再与权重向量 `[alpha, beta, gamma]` 做一次矩阵乘法即得总分（其中时间衰减 `S_recency = 0.5^(age / half_life)`，并支持可选 `mmr_lambda` 多样性重排）。
 
 一个反直觉的实测结果：在本基准上，**纯语义检索（`0.999`）与完整混合检索打成平手，而纯近期检索跌至 `0.686`**——因为 [Step 04](#step-04) 在**写入期**就已经把过时事实取代移出了索引，原本需要靠“近期优先”兜底的脏数据从源头就被清掉了！
 
