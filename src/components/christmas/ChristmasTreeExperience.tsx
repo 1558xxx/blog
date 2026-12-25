@@ -1138,6 +1138,7 @@ function FullscreenChristmasIntro({
         </button>
         <button
           type='button'
+          data-skip-intro='true'
           onPointerDown={(e) => e.stopPropagation()}
           onClick={triggerFinish}
           className='cursor-pointer rounded-full border border-white/25 bg-slate-900/55 px-3 py-1 text-[11px] font-medium text-sky-100 backdrop-blur-md transition-all hover:border-amber-300/60 hover:bg-slate-800/80 hover:text-amber-200 sm:px-4 sm:py-1.5 sm:text-xs'
@@ -1216,7 +1217,7 @@ export default function ChristmasTreeExperience() {
     if (mode !== 'intro' || muted || !needsUnlock) return
     const unlock = (e: Event) => {
       const target = e.target as HTMLElement | null
-      if (target?.closest('[data-music-toggle]')) return
+      if (target?.closest('[data-music-toggle],[data-skip-intro]')) return
       const eng = getEngine()
       eng.start(true).then((ok) => {
         if (ok) {
