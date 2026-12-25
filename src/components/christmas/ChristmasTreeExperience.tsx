@@ -502,7 +502,7 @@ function DockedChristmasTree({
     >
       <div className='relative flex flex-col items-center'>
         {hovered && (
-          <div className='mb-1 flex items-center gap-1 rounded-full border border-border/80 bg-background/90 px-2.5 py-0.5 text-[11px] font-medium text-foreground shadow-md backdrop-blur-md'>
+          <div className='mb-1 hidden items-center gap-1 rounded-full border border-border/80 bg-background/90 px-2.5 py-0.5 text-[11px] font-medium text-foreground shadow-md backdrop-blur-md sm:flex'>
             <button
               type='button'
               onClick={onReplay}
@@ -521,18 +521,30 @@ function DockedChristmasTree({
             </button>
           </div>
         )}
-        <button
-          type='button'
-          onClick={onReplay}
-          aria-label='旋转圣诞树（点击重播圣诞开场动画）'
-          title='点击重播圣诞开场动画'
-          className='group cursor-pointer border-0 bg-transparent p-0 transition-transform duration-300 hover:scale-105'
-        >
-          <canvas
-            ref={canvasRef}
-            className='block h-[148px] w-[118px] drop-shadow-[0_6px_18px_rgba(0,0,0,0.22)] sm:h-[196px] sm:w-[156px]'
-          />
-        </button>
+        <div className='relative'>
+          {/* 手机端无 hover，直接给一个极小巧的右上角收起键 */}
+          <button
+            type='button'
+            onClick={onHide}
+            aria-label='收起圣诞树'
+            title='收起圣诞树'
+            className='absolute -top-1 -right-1 z-10 flex size-5 cursor-pointer items-center justify-center rounded-full border border-border/80 bg-background/85 text-[10px] leading-none text-muted-foreground shadow-sm backdrop-blur-sm sm:hidden'
+          >
+            ×
+          </button>
+          <button
+            type='button'
+            onClick={onReplay}
+            aria-label='旋转圣诞树（点击重播圣诞开场动画）'
+            title='点击重播圣诞开场动画'
+            className='group cursor-pointer border-0 bg-transparent p-0 transition-transform duration-300 hover:scale-105'
+          >
+            <canvas
+              ref={canvasRef}
+              className='block h-[108px] w-[86px] drop-shadow-[0_6px_18px_rgba(0,0,0,0.22)] sm:h-[196px] sm:w-[156px]'
+            />
+          </button>
+        </div>
 
         {/* 常驻音乐开关键：看文章时随时一键静音/开启 */}
         <button
@@ -540,7 +552,7 @@ function DockedChristmasTree({
           onClick={onToggleMusic}
           aria-label={musicOn ? '关闭圣诞背景音乐' : '开启圣诞背景音乐'}
           title={musicOn ? '点击静音圣诞配乐' : '点击开启圣诞配乐'}
-          className={`mt-0.5 flex cursor-pointer items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-medium shadow-sm backdrop-blur-md transition-all hover:scale-105 ${
+          className={`mt-0.5 flex cursor-pointer items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium shadow-sm backdrop-blur-md transition-all hover:scale-105 sm:px-2.5 sm:py-1 sm:text-[11px] ${
             musicOn
               ? 'border-amber-400/50 bg-background/90 text-foreground'
               : 'border-border bg-background/85 text-muted-foreground hover:text-foreground'
@@ -608,8 +620,8 @@ function FullscreenChristmasIntro({
     let H = window.innerHeight
     const resize = () => {
       const dpr = Math.min(window.devicePixelRatio || 1, 2)
-      W = window.innerWidth
-      H = window.innerHeight
+      W = canvas.clientWidth || window.innerWidth
+      H = canvas.clientHeight || window.innerHeight
       canvas.width = W * dpr
       canvas.height = H * dpr
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
@@ -731,8 +743,9 @@ function FullscreenChristmasIntro({
         ctx.fill()
       }
 
-      // ---- 4. Snowy Horizon & Luminous Reindeer Silhouettes ----
-      const horizonY = H * 0.82
+      // ---- 4. Snowy Horizon & Luminous Reindeer Silhouettes (responsive for mobile portrait) ----
+      const isMobile = W < 640
+      const horizonY = isMobile ? H * 0.79 : H * 0.82
       const lakeGrad = ctx.createLinearGradient(0, horizonY, 0, H)
       lakeGrad.addColorStop(0, 'rgba(30, 64, 130, 0.45)')
       lakeGrad.addColorStop(0.4, 'rgba(15, 34, 78, 0.75)')
@@ -747,16 +760,17 @@ function FullscreenChristmasIntro({
       ctx.fillStyle = horGlow
       ctx.fillRect(0, horizonY - 2, W, 20)
 
-      // Left & right luminous reindeer (just like the video!)
-      const deerScale = Math.min(1.15, Math.max(0.65, W / 1100))
-      drawDeerSilhouette(ctx, W * 0.15, horizonY + 12, deerScale, false, 0.82)
-      drawDeerSilhouette(ctx, W * 0.84, horizonY + 16, deerScale * 0.9, true, 0.75)
+      // Left & right luminous reindeer (framed neatly on both mobile & desktop)
+      const deerScale = isMobile ? Math.max(0.48, W / 720) : Math.min(1.15, Math.max(0.7, W / 1100))
+      drawDeerSilhouette(ctx, W * (isMobile ? 0.12 : 0.15), horizonY + 12, deerScale, false, 0.82)
+      drawDeerSilhouette(ctx, W * (isMobile ? 0.88 : 0.84), horizonY + 14, deerScale * 0.9, true, 0.75)
 
-      // Center coordinates for tree / galaxy
+      // Center coordinates & golden Christmas-tree aspect ratio on mobile portrait vs desktop
       const cx = W * 0.5
-      const treeH = Math.min(H * 0.58, 430)
-      const treeW = Math.min(W * 0.42, treeH * 0.9)
-      const baseY = horizonY + 14
+      const treeW = isMobile ? Math.min(W * 0.88, 340) : Math.min(W * 0.42, 390)
+      const treeH = isMobile ? Math.min(H * 0.48, treeW * 1.18) : Math.min(H * 0.58, 430)
+      const baseY = horizonY + 10
+      const particleMobileScale = isMobile ? 0.78 : 1.0
 
       // ---- Phase 1 (0.0s - 3.6s): Opening "Merry Christmas" + Shooting Comet ----
       if (t < 3.6) {
@@ -908,7 +922,7 @@ function FullscreenChristmasIntro({
           }
 
           const beatBoost = p.kind === 'ornament' ? 1 + beat * 0.42 : 1 + beat * 0.18
-          const baseSize = p.size * (festiveMix > 0.4 && p.kind === 'ornament' ? 2.5 : 1.95) * beatBoost
+          const baseSize = p.size * (festiveMix > 0.4 && p.kind === 'ornament' ? 2.5 : 1.95) * beatBoost * particleMobileScale
           const drawSize = baseSize * persp * twinkle
           ctx.globalAlpha = clamp01((0.35 + 0.65 * ((z3 + 220) / 440)) * twinkle * assemble)
           ctx.drawImage(sprites[spriteKey], sx - drawSize / 2, sy - drawSize / 2, drawSize, drawSize)
@@ -1010,7 +1024,7 @@ function FullscreenChristmasIntro({
 
         // ---- Gift Boxes & Grand Finale Greeting (RIGHT on 22.0s Chorus Drop!) ----
         if (festiveMix > 0.2) {
-          drawGiftBoxes(ctx, cx, baseY + 8, Math.min(1.5, Math.max(0.95, treeW / 240)), festiveMix)
+          drawGiftBoxes(ctx, cx, baseY + 6, Math.min(1.45, Math.max(0.8, treeW / 245)), festiveMix)
         }
         if (t >= 22.0) {
           const ga = clamp01((t - 22.0) / 0.7)
@@ -1019,16 +1033,25 @@ function FullscreenChristmasIntro({
           const isWide = W >= 768
           ctx.textAlign = isWide ? 'left' : 'center'
           const tx = isWide ? W * 0.1 : cx
-          const ty = isWide ? H * 0.42 : H * 0.14
+          // On mobile, place greeting safely below top-right controls and cleanly above the treetop star
+          const ty = isWide ? H * 0.42 : Math.max(96, Math.min(H * 0.16, baseY - treeH - 96))
           ctx.shadowColor = 'rgba(253, 224, 71, 0.7)'
           ctx.shadowBlur = 18
           ctx.fillStyle = '#fefce8'
-          ctx.font = `italic 600 ${Math.round(Math.min(54, W * 0.085))}px Georgia, "Times New Roman", serif`
-          ctx.fillText('Merry', tx, ty)
-          ctx.fillText('Christmas', tx, ty + Math.round(Math.min(58, W * 0.09)))
-          ctx.font = `400 ${Math.round(Math.min(16, W * 0.036))}px system-ui, sans-serif`
-          ctx.fillStyle = '#fde68a'
-          ctx.fillText('欢迎来到清欢的博客 · 圣诞快乐', tx, ty + Math.round(Math.min(94, W * 0.15)))
+          const titlePx = isWide ? Math.round(Math.min(54, W * 0.065)) : Math.round(Math.min(36, W * 0.095))
+          ctx.font = `italic 600 ${titlePx}px Georgia, "Times New Roman", serif`
+          if (isWide) {
+            ctx.fillText('Merry', tx, ty)
+            ctx.fillText('Christmas', tx, ty + Math.round(titlePx * 1.1))
+            ctx.font = `400 16px system-ui, sans-serif`
+            ctx.fillStyle = '#fde68a'
+            ctx.fillText('欢迎来到清欢的博客 · 圣诞快乐', tx, ty + Math.round(titlePx * 1.85))
+          } else {
+            ctx.fillText('Merry Christmas', tx, ty)
+            ctx.font = `400 13px system-ui, sans-serif`
+            ctx.fillStyle = '#fde68a'
+            ctx.fillText('欢迎来到清欢的博客 · 圣诞快乐', tx, ty + 28)
+          }
           ctx.restore()
         }
       }
@@ -1084,32 +1107,32 @@ function FullscreenChristmasIntro({
 
   return (
     <div
-      className={`fixed inset-0 z-[100] overflow-hidden bg-[#020617] transition-opacity duration-700 ${
+      className={`fixed inset-0 z-[100] h-[100dvh] w-full overflow-hidden bg-[#020617] transition-opacity duration-700 ${
         fading ? 'pointer-events-none opacity-0' : 'opacity-100'
       }`}
     >
       <canvas ref={canvasRef} className='block h-full w-full' />
 
-      {/* Top-right Music Toggle + Skip / Enter Blog controls */}
-      <div className='fixed top-4 right-4 z-[101] flex items-center gap-2 sm:top-6 sm:right-6'>
+      {/* Top-right Music Toggle + Skip / Enter Blog controls (safe-area friendly on mobile) */}
+      <div className='fixed top-3 right-3 z-[101] flex items-center gap-1.5 pt-[env(safe-area-inset-top)] sm:top-6 sm:right-6 sm:gap-2'>
         <button
           type='button'
           onClick={onToggleMusic}
           aria-label={musicOn ? '静音圣诞配乐' : '开启圣诞配乐'}
-          className={`cursor-pointer rounded-full border px-3.5 py-1.5 text-xs font-medium backdrop-blur-md transition-all ${
+          className={`cursor-pointer rounded-full border px-2.5 py-1 text-[11px] font-medium backdrop-blur-md transition-all sm:px-3.5 sm:py-1.5 sm:text-xs ${
             musicOn
               ? 'border-amber-300/55 bg-amber-500/20 text-amber-100 hover:bg-amber-500/30'
               : 'border-white/25 bg-slate-900/60 text-sky-100 hover:border-amber-300/60 hover:text-amber-200'
           }`}
         >
-          {musicOn ? '🔊 圣诞配乐 · 开' : needsUnlock ? '🔇 点击开启配乐' : '🔇 配乐已静音'}
+          {musicOn ? '🔊 配乐开' : needsUnlock ? '🔇 点此开音' : '🔇 已静音'}
         </button>
         <button
           type='button'
           onClick={triggerFinish}
-          className='cursor-pointer rounded-full border border-white/25 bg-slate-900/55 px-4 py-1.5 text-xs font-medium text-sky-100 backdrop-blur-md transition-all hover:border-amber-300/60 hover:bg-slate-800/80 hover:text-amber-200'
+          className='cursor-pointer rounded-full border border-white/25 bg-slate-900/55 px-3 py-1 text-[11px] font-medium text-sky-100 backdrop-blur-md transition-all hover:border-amber-300/60 hover:bg-slate-800/80 hover:text-amber-200 sm:px-4 sm:py-1.5 sm:text-xs'
         >
-          跳过动画 · 进入博客 →
+          跳过 · 进博客 →
         </button>
       </div>
     </div>
