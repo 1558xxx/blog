@@ -9,6 +9,7 @@ import { Footer } from 'astro-pure/components/basic'
 import type { SiteMeta } from 'astro-pure/types'
 import AnalyticsEvents from '@/components/AnalyticsEvents.astro'
 import BaseHead from '@/components/BaseHead.astro'
+import ChristmasTreeExperience from '@/components/christmas/ChristmasTreeExperience'
 import ViewCounter from '@/components/comment/ViewCounter.astro'
 import DevCommentsHost from '@/components/dev/DevCommentsHost'
 import Header from '@/components/Header.astro'
@@ -79,6 +80,7 @@ const jojoDockSvg = jojoLinks
       {chrome && <Footer />}
     </div>
     <DevModeHost client:only='react' />
+    <ChristmasTreeExperience client:only='react' />
     {import.meta.env.DEV && <DevCommentsHost client:only='react' />}
     {
       jojoLinks && (
