@@ -13,6 +13,8 @@ export class ChristmasBgmEngine {
   private freqData: Uint8Array<ArrayBuffer> | null = null
   private playing = false
   private fadeTimer: number | null = null
+  private lastSampleMs = 0
+  private smoothBeat = 0
 
   private ensureAudio(): HTMLAudioElement | null {
     if (typeof window === 'undefined') return null
@@ -133,18 +135,25 @@ export class ChristmasBgmEngine {
     return this.audio.currentTime
   }
 
-  // Real-time sub-bass / kick energy in [0, 1] from live FFT spectrum
+  // Real-time sub-bass / kick energy in [0, 1] (throttled & smoothed for 60/120fps zero-jank)
   public getBeatPulse(): number {
-    if (!this.playing || !this.analyser || !this.freqData) return 0
-    this.analyser.getByteFrequencyData(this.freqData)
-    // Average the first 8 bins (~0–680 Hz: kick drum & sub-bass punch)
-    let sum = 0
-    const bins = Math.min(8, this.freqData.length)
-    for (let i = 0; i < bins; i++) {
-      sum += this.freqData[i]
+    if (!this.playing || !this.analyser || !this.freqData) {
+      this.smoothBeat *= 0.85
+      return this.smoothBeat
     }
-    const norm = sum / (bins * 255)
-    // Emphasize punchy transients above ambient floor
-    return Math.max(0, Math.min(1, (norm - 0.22) * 1.65))
+    const now = performance.now()
+    if (now - this.lastSampleMs >= 33) {
+      this.lastSampleMs = now
+      this.analyser.getByteFrequencyData(this.freqData)
+      let sum = 0
+      const bins = Math.min(8, this.freqData.length)
+      for (let i = 0; i < bins; i++) {
+        sum += this.freqData[i]
+      }
+      const norm = sum / (bins * 255)
+      const target = Math.max(0, Math.min(1, (norm - 0.22) * 1.55))
+      this.smoothBeat += (target - this.smoothBeat) * 0.45
+    }
+    return this.smoothBeat
   }
 }

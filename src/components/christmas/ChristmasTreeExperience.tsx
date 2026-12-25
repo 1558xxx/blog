@@ -234,9 +234,7 @@ function drawDeerSilhouette(
   ctx.scale(flip ? -scale : scale, scale)
   ctx.globalAlpha = alpha
   ctx.fillStyle = '#bfe4ff'
-  ctx.shadowColor = '#60a5fa'
-  ctx.shadowBlur = 12
-  // Stylized luminous reindeer silhouette
+  // Fast stylized luminous reindeer silhouette (no expensive per-frame shadowBlur)
   ctx.beginPath()
   // Body
   ctx.ellipse(0, -18, 16, 7, -0.08, 0, Math.PI * 2)
@@ -341,7 +339,7 @@ function DockedChristmasTree({
     const ctx = canvas.getContext('2d')
     if (!ctx) return
 
-    const dpr = Math.min(window.devicePixelRatio || 1, 2)
+    const dpr = Math.min(window.devicePixelRatio || 1, 1.5)
     const W = 156
     const H = 196
     canvas.width = W * dpr
@@ -349,7 +347,7 @@ function DockedChristmasTree({
     ctx.scale(dpr, dpr)
 
     const sprites = createSprites()
-    const particles = buildTreeParticles(520)
+    const particles = buildTreeParticles(360)
     const snow: SnowFlake[] = Array.from({ length: 28 }, () => ({
       x: Math.random() * W,
       y: Math.random() * H,
@@ -541,7 +539,7 @@ function DockedChristmasTree({
           >
             <canvas
               ref={canvasRef}
-              className='block h-[108px] w-[86px] drop-shadow-[0_6px_18px_rgba(0,0,0,0.22)] sm:h-[196px] sm:w-[156px]'
+              className='block h-[108px] w-[86px] sm:h-[196px] sm:w-[156px]'
             />
           </button>
         </div>
@@ -619,7 +617,8 @@ function FullscreenChristmasIntro({
     let W = window.innerWidth
     let H = window.innerHeight
     const resize = () => {
-      const dpr = Math.min(window.devicePixelRatio || 1, 2)
+      const mobile = window.innerWidth < 640
+      const dpr = Math.min(window.devicePixelRatio || 1, mobile ? 1.5 : 2)
       W = canvas.clientWidth || window.innerWidth
       H = canvas.clientHeight || window.innerHeight
       canvas.width = W * dpr
@@ -630,7 +629,7 @@ function FullscreenChristmasIntro({
     window.addEventListener('resize', resize)
 
     const sprites = createSprites()
-    const particles = buildTreeParticles(1350)
+    const particles = buildTreeParticles(window.innerWidth < 640 ? 700 : 1050)
     const stars: SkyStar[] = Array.from({ length: 180 }, () => ({
       x: Math.random(),
       y: Math.random() * 0.78,
@@ -669,6 +668,8 @@ function FullscreenChristmasIntro({
 
     const startTime = performance.now()
     let last = startTime
+    let smoothT = 0
+    let smoothRot = 0
     let raf = 0
 
     const clamp01 = (v: number) => (v < 0 ? 0 : v > 1 ? 1 : v)
@@ -681,9 +682,19 @@ function FullscreenChristmasIntro({
     const render = (now: number) => {
       const dt = Math.min(0.05, (now - last) / 1000)
       last = now
-      // Lock animation clock to audio clock when playing so every visual drop hits the exact musical beat!
+      // Advance visual clock smoothly at native 60/120fps via high-res dt,
+      // and gently drift-correct to audio.currentTime (avoiding browser 15Hz audio.currentTime stutter!)
+      smoothT += dt
       const audioT = getAudioIntroTime()
-      const t = audioT !== null ? audioT : (now - startTime) / 1000
+      if (audioT !== null) {
+        const drift = audioT - smoothT
+        if (Math.abs(drift) > 0.6) {
+          smoothT = audioT
+        } else if (Math.abs(drift) > 0.04) {
+          smoothT += drift * 0.1
+        }
+      }
+      const t = smoothT
       const beat = getBeatPulse()
 
       if (t >= INTRO_DURATION) {
@@ -826,8 +837,9 @@ function FullscreenChristmasIntro({
         const galaxyWeight = Math.max(toGalaxy, toNebula)
 
         const festiveMix = t < 21.7 ? 0 : easeInOut((t - 21.7) / 0.8)
-        const spinSpeed = 0.82 + galaxyWeight * 1.55 + beat * 0.15
-        const rot = t * spinSpeed
+        const spinSpeed = 0.82 + galaxyWeight * 1.55
+        smoothRot += dt * spinSpeed
+        const rot = smoothRot
 
         // Glowing snow-lake ripple rings under tree
         if (galaxyWeight < 0.7) {
