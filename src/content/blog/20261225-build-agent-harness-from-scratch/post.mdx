@@ -324,25 +324,32 @@ json schemas          3160       1676    1.89
 在被解析之前，工具调用只是一段文本（Hermes 格式放在 `<tool_call>...</tool_call>` 标签中）。**解析**问的是“这是不是格式合法的调用”，**校验**问的是“它是否匹配我们拥有的工具”，两者失败方式不同，必须拆开：
 
 ```python
-# Listing 5：解码单条工具调用（返回调用对象或错误说明，永不抛异常）
+# Listing 5：解码单条工具调用（返回 (调用对象, 错误说明)，永不抛异常崩溃）
 def _decode_call(blob: str) -> tuple[ToolCall | None, str | None]:
     """Decode one JSON blob into a ToolCall, or explain why not."""
     try:
+        # 1. 把大模型吐出来的原始字符串解析成 Python 对象
         obj: Any = json.loads(blob)
     except json.JSONDecodeError as e:
+        # 解析失败不崩溃：截取报错位置前后各 30 个字符，指给模型看哪里写错了
         snippet = blob[max(0, e.pos - 30): e.pos + 30].replace("\n", "\\n")
         return None, f"invalid JSON in tool call ({e.msg} at char {e.pos}): ...{snippet}..."
+    # 2. 合法 JSON 可能是列表或纯文字，但工具调用必须是字典（{...}）
     if not isinstance(obj, dict):
         return None, f"tool call must be a JSON object, got {type(obj).__name__}"
+    # 3. 取出要调用的工具名，必须是非空字符串
     name = obj.get("name")
     if not isinstance(name, str) or not name:
         return None, 'tool call needs a string "name" field'
+    # 4. 宽容处理 A：规范叫 "arguments"，有些模型会写串成 "parameters"，这里两个都认
     args = obj.get("arguments", obj.get("parameters", {}))
-    if isinstance(args, str):           # 某些模型会把 arguments 二次编码成字符串
+    # 5. 宽容处理 B：有些模型会把参数多套一层引号（二次 JSON 编码），顺手再解一层
+    if isinstance(args, str):
         try:
             args = json.loads(args) if args.strip() else {}
         except json.JSONDecodeError as e:
             return None, f"arguments for {name!r} are a string that is not valid JSON ({e.msg})"
+    # 6. 最终确认参数一定是字典，打包成 ToolCall 返回（第二个元素 None 表示无错误）
     if not isinstance(args, dict):
         return None, f"arguments for {name!r} must be a JSON object"
     return ToolCall(name=name, arguments=args, raw=blob), None
@@ -354,21 +361,28 @@ def _decode_call(blob: str) -> tuple[ToolCall | None, str | None]:
 # Listing 6：全量参数校验与温和类型强制转换
     def validate(self, call: ToolCall) -> list[str]:
         """Return a list of human-readable problems; empty means the call may run."""
+        # 1. 检查工具名是否存在；拼错了就把全部可用工具名单返给模型
         if call.name not in self._tools:
             return [f"unknown tool {call.name!r}; available tools: {', '.join(self.names)}"]
         if not isinstance(call.arguments, dict):
             return [f"arguments must be a JSON object, got {type(call.arguments).__name__}"]
+        # 2. 取出 Step 02 生成的 JSON Schema 参数说明书
         params = self._tools[call.name].parameters
         props = params["properties"]
+        # 3. 一次性找出所有漏传的必填参数（不提前 return，全部攒进 errors 列表）
         errors = [f"missing required argument {r!r}" for r in params["required"] if r not in call.arguments]
+        # 4. 逐个检查模型传进来的每个参数
         for key, value in list(call.arguments.items()):
+            # 拦截模型凭空幻觉出来的未知参数名，并告知允许的参数列表
             if key not in props:
                 errors.append(f"unexpected argument {key!r}; allowed: {', '.join(props) or 'none'}")
                 continue
+            # 温和类型转换：如把小模型常写的 "12" 自动转成整数 12
             if self.coerce:
                 value = call.arguments[key] = _coerce(value, props[key])
+            # 校验类型是否匹配（如把 "ten" 传给 integer 字段就会报错）
             errors += check_value(value, props[key], key)
-        return errors
+        return errors  # 返回空列表 [] 代表全部通过，可以执行
 ```
 
 `_coerce` 允许把带引号的数字（如 `"12"`）转成整数（小模型常这么写），设 `coerce=False` 可关闭。
@@ -398,16 +412,22 @@ read_file {'path': 'a.py', 'start': 12} no errors
 ```python
 # Listing 7：执行已校验的调用，所有异常转为错误输出而非崩溃
     def execute(self, call: ToolCall, ctx: ToolContext | None = None) -> ToolOutput:
+        # 1. 从注册表拿出对应的工具对象，并复制一份模型传来的参数
         t = self._tools[call.name]
         kwargs = dict(call.arguments)
+        # 2. 框架自动注入隐藏的 ctx（工作区/沙盒/文件追踪器），模型看不到也改不了
         if t.context_param:
             kwargs[t.context_param] = ctx
         try:
+            # 3. 用 **kwargs 解包参数，真正执行 Python 工具函数
             out = t.fn(**kwargs)
         except ToolError as e:
+            # 预期内的业务拒绝（如“先读后写”“路径越界”）：原样把提示词返给模型
             return ToolOutput(f"Error: {e}", is_error=True)
         except Exception as e:
+            # 预期外的代码 Bug：不甩长堆栈，只给简短错误类型与说明，防止程序崩溃
             return ToolOutput(f"Error: {type(e).__name__}: {e}", is_error=True)
+        # 4. 统一包装成 ToolOutput 返回（工具函数直接返回普通字符串也兼容）
         return out if isinstance(out, ToolOutput) else ToolOutput(str(out))
 ```
 
@@ -426,11 +446,14 @@ read_file {'path': 'a.py', 'start': 12} no errors
 两个短小模块承担全部安全职责。第一是路径解析（先 `resolve()` 展开符号链接，防止软链逃逸）：
 
 ```python
-# Listing 8：路径越界检查（包含软链接逃逸拦截）
+# Listing 8：路径越界检查（把模型的文件操作锁死在项目文件夹内）
 def resolve(ctx: ToolContext, path: str) -> Path:
     """Workspace-relative path to an absolute one; refuse anything that escapes the root."""
+    # 1. 先算出项目根目录的真实绝对路径
     root = Path(ctx.workspace).resolve()
+    # 2. 把模型传来的路径拼上去，再 .resolve() 折叠掉 ".." 并展开软链接（快捷方式）
     full = (root / path).resolve()
+    # 3. 检查展开后的真实路径是不是还在项目根目录里面，不在就立刻拦截
     if not full.is_relative_to(root):
         raise ToolError(f"path {path!r} is outside the workspace")
     return full
@@ -439,37 +462,48 @@ def resolve(ctx: ToolContext, path: str) -> Path:
 第二是**先读后写（Read-before-write）**检查。模型常凭记忆编辑文件；修改未读过或已被外部改动的文件会静默丢失代码：
 
 ```python
-# Listing 9：FileTracker 记录模型最近读过的文件哈希
+# Listing 9：FileTracker —— 带内容指纹的“借阅登记本”，强制先读后写
 class FileTracker:
     """Remembers the content hash of every file the model has seen."""
+    # 字典：{ "文件路径": "模型上次读到时的内容哈希指纹" }
     seen: dict[str, str] = field(default_factory=dict)
 
     def mark_read(self, path: Path, text: str) -> None:
+        # 每次模型读完文件，就给内容算一个哈希指纹记下来
         self.seen[str(path)] = digest(text)
 
     def check_fresh(self, path: Path) -> None:
+        # 1. 如果要写的是全新文件，直接放行，不需要先读
         if not path.exists():
-            return  # 新建文件无需先读
+            return
         key = str(path)
+        # 2. 如果登记本里没记录过，说明模型压根没读过就想盲改 -> 拒绝！
         if key not in self.seen:
             raise ToolError(f"read {path.name} before editing it")
+        # 3. 如果磁盘上现在的内容指纹和上次读的不一样，说明文件被改过了 -> 要求重读！
         if self.seen[key] != digest(path.read_text()):
             raise ToolError(f"{path.name} changed since you last read it; read it again before editing")
 ```
 
 ```python
-# Listing 10：带行号的 read_file（默认上限 400 行，读取即授予编辑权）
+# Listing 10：带行号的 read_file（默认上限 400 行，读过之后才能改）
 def read_file(ctx: ToolContext, path: str, start: int = 1, end: int | None = None) -> str:
     """Read a text file and return it with line numbers."""
+    # 1. 先过安全检查，确保文件在项目文件夹内且确实存在
     full = resolve(ctx, path)
     if not full.is_file():
         raise ToolError(f"no such file: {path}")
+    # 2. 读取文本（遇到乱码字节用替换符兜底，不直接抛编码异常）
     text = full.read_text(errors="replace")
+    # 3. 向 FileTracker 打卡登记：模型现在看过这份文件了，获得后续编辑权
     if ctx.files is not None:
         ctx.files.mark_read(full, text)
+    # 4. 按行切分，默认最多只返回 400 行，防止超大文件撑爆模型上下文
     lines = text.splitlines()
     end = min(end or start + 399, len(lines))
+    # 5. 给每一行加上行号（如 "  14 | def test_median():"），方便模型精准定位
     body = number_lines("\n".join(lines[start - 1:end]), start)
+    # 6. 如果没读完，在末尾加一行提示，告诉模型总共有多少行、可以翻页继续读
     more = f"\n[lines {start}-{end} of {len(lines)}]" if end < len(lines) or start > 1 else ""
     return body + more
 ```
