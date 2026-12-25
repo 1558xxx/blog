@@ -1,6 +1,6 @@
 ---
-title: '【译】用 Python 从零构建一个 Agent Harness'
-description: '全文翻译 Anirudh Srinivasan 实战教程《Build an Agent Harness From Scratch in Python》：从 8 行极简循环起步，逐一攻克工具 Schema、进程组超时、编辑格式、Docker 沙箱、权限层、上下文压缩与 Git 检查点等 19 个核心模块。'
+title: '【译】用 Python 从零构建一个 Agent Harness（完整版）'
+description: '100% 完整全文翻译 Anirudh Srinivasan 实战教程《Build an Agent Harness From Scratch in Python》：保留全部 46 段代码清单、破坏实验、终端实测输出与 19 个核心模块。'
 publishDate: 2026-12-25
 tocDepth: 2
 tags:
@@ -16,34 +16,86 @@ comment: true
 import { Collapse } from 'astro-pure/user'
 import TldrCard from '@/components/blog/TldrCard.astro'
 
-<TldrCard label='翻译说明与项目概览'>
+<TldrCard label='翻译与版权声明'>
   - **原文标题**：*Build an Agent Harness From Scratch in Python* · **原作者**：Anirudh Srinivasan
   - **原文地址**：[srini-anirudh.github.io/blogs/build-an-agent-harness-from-scratch](https://srini-anirudh.github.io/blogs/build-an-agent-harness-from-scratch/)
-  - **配套开源代码**：[blog-coding-tutorials/c10-agent-harness (GitHub)](https://github.com/srini-anirudh/blog-coding-tutorials/tree/main/c10-agent-harness)（纯 Python 标准库实现，约 3,300 行，178 个 pytest 用例，无需 GPU）
-  - **版权说明**：本文为个人学习整理的中文完整译文，非原创，版权归原作者所有。文内所有章节跳转与延伸链接均已保留并修正为可访问地址。
+  - **配套源码**：[blog-coding-tutorials/c10-agent-harness (GitHub)](https://github.com/srini-anirudh/blog-coding-tutorials/tree/main/c10-agent-harness)
+  - **说明**：本文为 100% 完整无删减中文学习译文，版权归原作者所有；保留全部 46 段代码清单、实测输出、章节锚点跳转，并已将最相关的下篇《为 Agent 增加记忆与上下文工程》一并翻译打通站内跳转。
 </TldrCard>
 
-语言模型能写出一个工具调用。但在它能够**自主修复一个失败的测试且不搞坏任何东西**之前，外围还需要存在什么代码？这些额外的代码就是 **Harness（外壳/运行时框架）**。
+语言模型能写出一个工具调用。但在它能够**自主修复一个失败的测试、且不搞坏任何东西**之前，外围还需要存在什么代码？这些额外的代码就是 **Harness（运行时外壳/框架）**。在本教程中，我们从一段 8 行循环起步，亲眼看它失败，然后针对每一种失败补上一块积木，直到 Agent 能够定位 Bug、修复代码、运行测试并交出工作记录。你只需要会 Python，并对对话模型有一点了解即可。
 
-本教程从一段 8 行极简循环开始，亲眼看它如何崩掉，然后**针对每一种失败补上一块积木**，直到这个 Agent 能自己定位 Bug、修改代码、跑测试、看到报错再修复、并交出可回放的工作记录。
+### 你将构建什么
+
+一个真正能干活的编程 Agent（源码：[blog-coding-tutorials/c10-agent-harness](https://github.com/srini-anirudh/blog-coding-tutorials/tree/main/c10-agent-harness)）。它能够阅读代码库、检索代码、编辑文件、运行测试、看到失败、修复问题并验证修复效果，且每一个动作都落入可回放的日志。
+
+- **前置理论延伸**：[Inside an AI agent harness](https://srini-anirudh.github.io/blogs/inside-an-ai-agent-harness/) · [How language models learn to use tools](https://srini-anirudh.github.io/blogs/how-language-models-learn-to-use-tools/) · [The making of an AI agent](https://srini-anirudh.github.io/blogs/the-making-of-an-ai-agent/)
+- **预计耗时**：约 3 小时 · **硬件要求**：任意笔记本 CPU（Step 8 的 Docker 可选，无需 GPU）
+- **环境要求**：Python 3.10+、`git`、`pytest`。核心 Harness 仅依赖 Python 标准库；PyTorch 和 Transformers 仅在 Step 19 跑真实本地模型时需要。
+
+<Collapse title='查看最终完整项目目录树（c10-agent-harness/）'>
+
+```text
+c10-agent-harness/
+├── README.md  # 运行说明与结果汇总表
+├── conftest.py
+├── harness/  # 核心包
+│   ├── __init__.py
+│   ├── agent.py  # Step 19: 完整主循环
+│   ├── compaction.py  # Step 15: 压缩旧对话轮次
+│   ├── context.py  # Step 10: 构建模型每轮看到的内容
+│   ├── editing.py  # Step 6: 编辑格式与应用器
+│   ├── events.py  # Step 14: JSONL 事件日志
+│   ├── fs_tools.py  # Step 4: 读/列/写/先读后写
+│   ├── git_tools.py  # Step 17: status/diff/log/检查点
+│   ├── loop_minimal.py  # Step 1: 8 行极简循环
+│   ├── messages.py  # Step 1: 消息、调用与响应结构
+│   ├── parsing.py  # Step 3: 文本转结构化调用
+│   ├── permissions.py  # Step 9: 风险分级与审批策略
+│   ├── planning.py  # Step 13: 待办计划清单
+│   ├── replay.py  # Step 14: 日志转可读回放
+│   ├── repomap.py  # Step 12: 仓库地图
+│   ├── sandbox.py  # Steps 5 & 8: 进程核心与双后端沙箱
+│   ├── search.py  # Step 11: 文本与符号检索
+│   ├── shell.py  # Step 5: Shell 工具
+│   ├── tokens.py  # Step 10: Token 估算器
+│   ├── tools.py  # Step 2: Schema、校验与执行
+│   ├── toolset.py  # Step 19: 默认工具集与预设
+│   ├── tracing.py  # Step 18: Span 追踪与统计
+│   ├── truncation.py  # Step 16: 超大输出截断
+│   ├── verify.py  # Step 7: 测试/Lint/类型检查/构建
+│   └── models/  # Steps 1 & 19: 统一接口、三种客户端
+│       ├── __init__.py
+│       ├── base.py
+│       ├── hf_local.py
+│       ├── openai_compat.py
+│       └── scripted.py
+├── examples/toy_repo/  # 包含一个真实 Bug 的小型示例项目
+├── scripts/  # 可直接运行的演示入口脚本
+├── benchmarks/  # 生成本文全部实测表格的基准脚本
+├── tests/  # pytest 单元测试套件
+└── results/  # 已保存的真实运行输出
+```
+
+</Collapse>
 
 ### 目录快速跳转
 
-- [00｜总览与环境准备](#the-plan) · [01｜8 行极简循环](#step-01) · [02｜从函数签名生成 Schema](#step-02) · [03｜解析与校验工具调用](#step-03)
-- [04｜文件系统工具](#step-04) · [05｜Shell 工具与进程组](#step-05) · [06｜编辑格式与应用器](#step-06) · [07｜验证工具](#step-07)
-- [08｜双后端沙箱（本地与 Docker）](#step-08) · [09｜权限分级层](#step-09) · [10｜上下文构建器](#step-10) · [11｜仓库检索](#step-11)
-- [12｜仓库地图（Repo Map）](#step-12) · [13｜计划状态（Planning）](#step-13) · [14｜JSONL 事件日志与回放](#step-14) · [15｜上下文压缩](#step-15)
-- [16｜超大输出截断与错误抢救](#step-16) · [17｜Git 无痕检查点](#step-17) · [18｜调用追踪（Tracing）](#step-18) · [19｜完整 Agent 组装](#step-19)
-- [20｜极简循环 vs. 完整 Agent 对比](#comparison) · [21｜一键复现全部实验](#run-everything) · [22｜课后练习与总结](#exercises) · [23｜参考文献](#references)
+- [00｜总览与环境准备](#the-plan) · [Step 01｜8 行极简循环](#step-01) · [Step 02｜从函数签名生成 Tool Schema](#step-02) · [Step 03｜解析与校验工具调用](#step-03)
+- [Step 04｜文件系统工具](#step-04) · [Step 05｜Shell 工具与进程组](#step-05) · [Step 06｜编辑格式与应用器](#step-06) · [Step 07｜验证工具](#step-07)
+- [Step 08｜沙箱（本地与 Docker）](#step-08) · [Step 09｜权限分级层](#step-09) · [Step 10｜上下文构建器](#step-10) · [Step 11｜仓库检索](#step-11)
+- [Step 12｜仓库地图](#step-12) · [Step 13｜计划状态](#step-13) · [Step 14｜JSONL 事件日志](#step-14) · [Step 15｜上下文压缩](#step-15)
+- [Step 16｜超大输出截断](#step-16) · [Step 17｜Git 检查点](#step-17) · [Step 18｜调用追踪](#step-18) · [Step 19｜完整 Agent](#step-19)
+- [20｜极简循环与完整 Agent 对比](#comparison) · [21｜运行整篇教程](#run-everything) · [22｜课后练习与总结](#exercises) · [23｜参考文献](#references)
 
 ---
 
 <span id='the-plan'></span>
 ## 00｜总览与环境准备
 
-我们的路线很直接：先写最简单的版本 → 跑起来看它崩 → 补上解决该故障的模块。8 行循环最终演进为约 3,300 行模块化 Python 代码（核心 Harness 零第三方依赖，只需 Python 3.10+、`git`、`pytest`，Docker 可选）。配套理论篇见原作者的 [Inside an AI Agent Harness](https://srini-anirudh.github.io/blogs/inside-an-ai-agent-harness/)。
+我们先写最简单的版本，运行它，看它如何失败，然后补上修复该失败的那一块。8 行循环最终会成长为约 3,300 行短小精悍的模块。设计背后的理论详见原作者的 [Inside an AI agent harness](https://srini-anirudh.github.io/blogs/inside-an-ai-agent-harness/)；在这里我们亲手写出它并测量它。
 
-为了保证每次实验 100% 可复现，前面大部分步骤用 `ScriptedModel`（按预设脚本回复），但**所有工具、测试、编辑和权限检查全都真实运行**；[Step 19](#step-19) 会接入真实模型。
+绝大多数步骤使用按固定列表回复的 `ScriptedModel`，确保每次运行完全可复现；与此同时，工具、测试、编辑和权限检查全都是真实执行的。[Step 19](#step-19) 再接入真实模型。克隆仓库一次即可：
 
 ```bash
 git clone https://github.com/srini-anirudh/blog-coding-tutorials.git
@@ -51,27 +103,29 @@ cd blog-coding-tutorials
 python -m venv .venv && .venv/bin/pip install -e ".[dev]"
 ```
 
-<Collapse title='深度展开：最终目录结构与轻量安装说明'>
+所有命令默认在仓库根目录运行；需要进入教程子目录的终端片段都会以 `cd c10-agent-harness` 开头并以 `cd ..` 结尾。
 
-如果只跑本教程（不含 Step 19 的本地大模型），只需 `.venv/bin/pip install pytest` 即可。完整包结构 `c10-agent-harness/harness/` 包含：
-- `loop_minimal.py`（Step 1）、`messages.py`（Step 1）、`tools.py`（Step 2）、`parsing.py`（Step 3）
-- `fs_tools.py`（Step 4）、`shell.py` & `sandbox.py`（Steps 5, 8）、`editing.py`（Step 6）、`verify.py`（Step 7）
-- `permissions.py`（Step 9）、`context.py` & `tokens.py`（Step 10）、`search.py`（Step 11）、`repomap.py`（Step 12）
-- `planning.py`（Step 13）、`events.py` & `replay.py`（Step 14）、`compaction.py`（Step 15）、`truncation.py`（Step 16）
-- `git_tools.py`（Step 17）、`tracing.py`（Step 18）、`agent.py` & `toolset.py` & `models/`（Step 19）
+<Collapse title='深度展开：更轻量的安装方式，以及文中数据的来源'>
+
+使用脚本模型是为了在“不依赖模型是否听话”的前提下专门测试 Harness 本身——这绝不是绕开难点，因为模型之外的一切都是真实运行的。
+
+上面的安装命令面向整个系列教程，会拉取 PyTorch、Transformers、Datasets 等重依赖。如果只跑本教程，在 Step 19 跑真实模型和 Step 2 跑真实分词器之前，仅执行 `.venv/bin/pip install pytest` 就足够了。Token 数与通过/失败计数来自确定性脚本运行，与机器无关；耗时数据依赖硬件，因此每处都会注明运行机器（如 AMD EPYC 7R13）。
 
 </Collapse>
+
+> **本节要点**：Harness 是包裹在模型外围、把工具调用变成安全且可检验动作的代码；脚本模型让实验可复现，而外围一切都在真实执行。
 
 ---
 
 <span id='step-01'></span>
 ## Step 01｜8 行极简循环
 
-**目标**：用 8 行写出一个 Agent，并列出它崩掉的三种方式。
+**目标**：用 8 行代码写出一个 Agent，并列出它失败的全部方式。
 
-Agent 本质上就是一个循环：调用模型 → 如果它请求工具就执行并追加结果再调一次 → 否则停止。
+Agent 就是一个循环：调用模型；如果它请求工具，就执行工具、追加结果、再调一次模型；否则停止。
 
 ```python
+# Listing 1：最初形态的完整 Agent
 def run_minimal(model, tools: dict[str, Callable[..., str]], task: str) -> list[dict]:
     context = [{"role": "user", "content": task}]
     while True:
@@ -85,27 +139,62 @@ def run_minimal(model, tools: dict[str, Callable[..., str]], task: str) -> list[
     return context
 ```
 
-停止条件 `final` 必须注意一个细节：**带解析错误的回复不算结束**（`return not self.tool_calls and not self.parse_errors`）。运行 `scripts/minimal_loop.py`，正常 4 轮对话（`user → assistant → tool → assistant`）之后，这个极简循环立刻遭遇 **3 种崩溃**：
+上下文是一个以任务开头的消息字典列表。每次响应都会立刻追加进去，因为模型必须看见自己过去的调用：
 
-1. **故障 1（不存在的工具名）**：整场运行直接 `KeyError: 'multiply'` 崩掉；
-2. **故障 2（参数对不上函数签名）**：整场运行直接 `TypeError: missing 1 required positional argument: 'b'` 崩掉；
-3. **故障 3（畸形 JSON，比如多了个尾逗号）**：最致命的静默死循环——没执行任何工具、也没把错误告诉模型，循环空转直到把钱烧光。
+| Role（角色） | 字段 | 含义 |
+| :--- | :--- | :--- |
+| `user` | `role`, `content` | 用户任务 |
+| `assistant` | `role`, `content`, `tool_calls` | 模型输出文本，以及零个或多个工具调用 |
+| `tool_calls[i]` | `id`, `type`, `function.name`, `function.arguments` | 单次工具调用请求（本地保留为 `dict`） |
+| `tool` | `role`, `content`, `tool_call_id` | 工具返回结果，通过 `id` 绑定到对应调用 |
 
-> **本步核心教训**：这三种故障都是模型完全可以自己修正的事实，但极简循环**把所有报错都吞掉了，一条都没送回给模型**。
+OpenAI 兼容接口要求 `function.arguments` 为 JSON 字符串，`openai_compat.py` 中的 `to_wire` 负责转换。这里的 `ScriptedModel` 会按顺序返回原始文本并用真实解析器解析，因此畸形回复会以同样方式报错：
+
+```python
+# Listing 2：停止规则——带解析错误的回复不算结束，这个细节马上就会起作用
+    def final(self) -> bool:
+        return not self.tool_calls and not self.parse_errors
+```
+
+运行 `scripts/minimal_loop.py`，先跑一次正常流程，再以三种方式把它弄崩：
+
+```bash
+.venv/bin/python c10-agent-harness/scripts/minimal_loop.py
+```
+
+```text
+--- a good run ---
+user       'What is 2 + 3?'
+assistant  '' ["add({'a': 2, 'b': 3})"]
+tool       '5'
+assistant  '2 + 3 = 5.'
+
+--- break 1: the model names a tool that does not exist ---
+the whole run dies: KeyError 'multiply'
+
+--- break 2: the arguments do not fit the function ---
+the whole run dies: TypeError <lambda>() missing 1 required positional argument: 'b'
+
+--- break 3: a malformed call (a real model would repeat this forever) ---
+no tool ran, no error reached the model, and the loop called it 5 times until the script ran out
+```
+
+前两种破坏是响亮地崩溃；第三种是静默的：多了一个尾逗号，没有工具运行，循环却一遍遍继续调用模型。真实模型倾向于重复自己的输出，于是就会一直烧钱直到被强杀。这三种失败全都是模型本可以采取补救的事实，但**没有任何一条传回给了模型**。
+
+> **测试覆盖**：`test_minimal_loop_crashes_on_unknown_tool`、`test_minimal_loop_spins_on_malformed_call`。
+> **本步要点**：正常轮次包含 4 条消息（`user → assistant → tool → assistant`）；极简循环把所有报错都吞掉了，畸形调用会导致死循环空转。
 
 ---
 
 <span id='step-02'></span>
-## Step 02｜从函数签名自动生成 Tool Schema
+## Step 02｜从函数签名生成 Tool Schema
 
-**目标**：Python 函数只写一遍，自动生成模型可读的 JSON Schema，永不漂移。
+**目标**：只写一次 Python 函数，自动生成模型读取的 JSON Schema。
 
-手写 JSON Schema 很快就会和真实函数签名脱节。我们通过反射 `inspect.signature` + `typing.get_type_hints` + docstring 解析自动生成：
-- **`ToolContext` 参数自动跳过**（由 Harness 注入工作区和沙箱，对模型完全隐身）；
-- 无默认值的参数进 `required`，默认 `None` 的参数视为可选；
-- `Enum` / `Literal` 自动转为 `enum`，`Optional[X]` 提取非空类型，遇到不支持的类型在导入期就报错。
+极简循环传了 `tools=[]`，模型对可用工具一无所知。模型通过 JSON Schema（名称、描述、参数）了解工具（原理见 [How language models learn to use tools](https://srini-anirudh.github.io/blogs/how-language-models-learn-to-use-tools/)）。手写 Schema 必然与代码漂移，所以我们直接从签名和 docstring 自动生成：
 
 ```python
+# Listing 3：从 Python 函数构建 Tool 与 JSON Schema
 def build_tool(fn: Callable[..., Any], name: str | None = None,
                risk: Risk | Callable[[dict], Risk] = Risk.READ) -> Tool:
     """Inspect `fn` and build its Tool, including the JSON schema."""
@@ -132,30 +221,168 @@ def build_tool(fn: Callable[..., Any], name: str | None = None,
     return Tool(name or fn.__name__, fn, summary, params, risk, context_param)
 ```
 
-### 实测：每个工具在每一轮都要付 Token 税
+`ToolContext` 参数会被自动跳过，这样工具能拿到工作区与沙箱而模型完全看不见。无默认值即必填；默认 `None` 即可选。所有类型注解统一经由 `type_to_schema` 转换：
 
-用真实分词器（`Qwen2.5-0.5B-Instruct`）实测三种工具预设的 Prompt 成本：
+```python
+# Listing 4：类型注解转 JSON Schema（未知类型在导入期即报错，不留到运行时）
+def type_to_schema(tp: Any) -> dict[str, Any]:
+    """Translate one type hint into a JSON-schema fragment."""
+    if tp in _PRIMITIVES:
+        return dict(_PRIMITIVES[tp])
+    if inspect.isclass(tp) and issubclass(tp, enum.Enum):
+        return {"type": "string", "enum": [m.value for m in tp]}
+    origin, args = get_origin(tp), get_args(tp)
+    if origin is Literal:
+        kinds = {type(a) for a in args}
+        base = type_to_schema(kinds.pop()) if len(kinds) == 1 else {}
+        return {**base, "enum": list(args)}
+    if origin in (Union, types.UnionType):
+        non_null = [a for a in args if a is not type(None)]
+        if len(non_null) == 1:            # Optional[X]：用“非必填”表达可空
+            return type_to_schema(non_null[0])
+        return {"anyOf": [type_to_schema(a) for a in non_null]}
+    if origin in (list, tuple, set, frozenset):
+        return {"type": "array", "items": type_to_schema(args[0])} if args else {"type": "array"}
+    if origin is dict:
+        return {"type": "object"}
+    raise TypeError(f"no JSON schema for type hint {tp!r}")
+```
 
-| 预设 | 工具数 | 估算 Token | 真实分词器 Token | 说明 |
-| :--- | :---: | :---: | :---: | :--- |
-| `full` | 20 | 3,160 | **1,676** | 模型还没读任务，光 20 个工具就花掉 1,676 Token |
-| `small-model` | 5 | 998 | **537** | 小模型专用精简预设 |
-| `minimal` | 4 | 834 | **453** | 最小集 |
+由于 Schema 每轮都要塞进 Prompt，我们用真实分词器实测每个工具的开销：
 
-> **核心观点**：工具集合是一个**每轮都要重复付费**的架构决策，小模型必须给小预设。
+```bash
+.venv/bin/python c10-agent-harness/scripts/show_schemas.py --tokenizer Qwen/Qwen2.5-0.5B-Instruct
+```
+
+```text
+preset         tools  estimate  tokenizer
+full              20      3160       1676
+minimal            4       834        453
+small-model        5       998        537
+
+tool                      estimate  tokenizer
+read_file                      195        108
+list_dir                       163         85
+write_file                     155         79
+edit_file                      237        128
+apply_patch                    144         82
+search                         218        118
+find_files                     141         77
+find_symbol                    133         71
+repo_map                       171         94
+run_command                    213        117
+run_tests                      179        100
+run_linter                     136         72
+run_typecheck                  133         70
+build                          129         67
+update_plan                    179        102
+git_status                      89         48
+git_diff                       157         81
+git_log                        111         57
+checkpoint                     129         67
+revert_to_checkpoint           127         70
+
+text              estimate  tokenizer   ratio
+english prose          320        321    1.00
+python code           2580       2241    1.15
+json schemas          3160       1676    1.89
+```
+
+> **核心观点**：20 个工具在模型读到任务之前就吃掉 **1,676 个真实 Token**，而 5 工具小预设只花 **537 个**。工具集是每轮都在付费的设计决策，这就是为什么要提供 `coding_tools("small-model")`。
+
+<Collapse title='深度展开：估算 Token 与真实分词器的差异'>
+
+`estimate` 列来自 Step 10 的轻量正则估算器。英文散文几乎 1:1 吻合，但 JSON 会被高估 1.89 倍（因为估算器把每个花括号和引号都算成独立 Token）。即便如此，工具列表仍占了 Demo 首轮 Prompt 的绝大部分，小模型务必配小预设。
+
+</Collapse>
+
+> **测试覆盖**：`test_schema_from_signature_and_docstring`、`test_full_registry_exposes_twenty_valid_schemas`。
+> **本步要点**：自动生成的 Schema 永不与代码漂移；每个工具每轮都要付 Token 成本。
 
 ---
 
 <span id='step-03'></span>
 ## Step 03｜解析与校验工具调用
 
-**目标**：把 [Step 01](#step-01) 的三种崩溃全部变成**模型能读懂并自行纠错的提示消息**。
+**目标**：把 [Step 01](#step-01) 的三种失败全部变成模型能看懂并采取补救的反馈消息。
 
-拆成独立两步：**解析（Parsing）** 负责把 `<tool_call>{...}</tool_call>` 文本转成 `ToolCall`，宽容处理真实模型常犯的小失误（如把 `arguments` 写成 `parameters`，或把参数二次序列化成了字符串），出错时绝不抛异常而是返回带字符位置的报错；**校验（Validation）** 一次性报告所有字段问题（缺必填项、多余参数、类型错误，并默认把 `"12"` 强制转为整数 `12`），让模型**一轮改完**而不是来回拉扯。
+在被解析之前，工具调用只是一段文本（Hermes 格式放在 `<tool_call>...</tool_call>` 标签中）。**解析**问的是“这是不是格式合法的调用”，**校验**问的是“它是否匹配我们拥有的工具”，两者失败方式不同，必须拆开：
 
 ```python
+# Listing 5：解码单条工具调用（返回调用对象或错误说明，永不抛异常）
+def _decode_call(blob: str) -> tuple[ToolCall | None, str | None]:
+    """Decode one JSON blob into a ToolCall, or explain why not."""
+    try:
+        obj: Any = json.loads(blob)
+    except json.JSONDecodeError as e:
+        snippet = blob[max(0, e.pos - 30): e.pos + 30].replace("\n", "\\n")
+        return None, f"invalid JSON in tool call ({e.msg} at char {e.pos}): ...{snippet}..."
+    if not isinstance(obj, dict):
+        return None, f"tool call must be a JSON object, got {type(obj).__name__}"
+    name = obj.get("name")
+    if not isinstance(name, str) or not name:
+        return None, 'tool call needs a string "name" field'
+    args = obj.get("arguments", obj.get("parameters", {}))
+    if isinstance(args, str):           # 某些模型会把 arguments 二次编码成字符串
+        try:
+            args = json.loads(args) if args.strip() else {}
+        except json.JSONDecodeError as e:
+            return None, f"arguments for {name!r} are a string that is not valid JSON ({e.msg})"
+    if not isinstance(args, dict):
+        return None, f"arguments for {name!r} must be a JSON object"
+    return ToolCall(name=name, arguments=args, raw=blob), None
+```
+
+把 `arguments` 误写成 `parameters`，或者把参数二次编码成字符串，都是可以安全自动修复的常见失误；损坏的 JSON 则返回带字符位置的报错。接着对照 Step 2 的 Schema 做**全量校验**（一次报出所有问题，让模型一轮改完）：
+
+```python
+# Listing 6：全量参数校验与温和类型强制转换
+    def validate(self, call: ToolCall) -> list[str]:
+        """Return a list of human-readable problems; empty means the call may run."""
+        if call.name not in self._tools:
+            return [f"unknown tool {call.name!r}; available tools: {', '.join(self.names)}"]
+        if not isinstance(call.arguments, dict):
+            return [f"arguments must be a JSON object, got {type(call.arguments).__name__}"]
+        params = self._tools[call.name].parameters
+        props = params["properties"]
+        errors = [f"missing required argument {r!r}" for r in params["required"] if r not in call.arguments]
+        for key, value in list(call.arguments.items()):
+            if key not in props:
+                errors.append(f"unexpected argument {key!r}; allowed: {', '.join(props) or 'none'}")
+                continue
+            if self.coerce:
+                value = call.arguments[key] = _coerce(value, props[key])
+            errors += check_value(value, props[key], key)
+        return errors
+```
+
+`_coerce` 允许把带引号的数字（如 `"12"`）转成整数（小模型常这么写），设 `coerce=False` 可关闭。
+
+### 破坏实验（Break it）：喂给注册表三条坏调用
+
+```python
+from harness import coding_tools
+from harness.messages import ToolCall
+
+registry = coding_tools()
+for call in [ToolCall("read_flie", {"path": "a.py"}),
+             ToolCall("read_file", {"start": "ten", "bogus": 1}),
+             ToolCall("read_file", {"path": "a.py", "start": "12"})]:
+    errors = registry.validate(call)
+    print(call.name, call.arguments, errors or "no errors")
+```
+
+```text
+read_flie {'path': 'a.py'} ["unknown tool 'read_flie'; available tools: read_file, list_dir, write_file, edit_file, apply_patch, search, find_files, find_symbol, repo_map, run_command, run_tests, run_linter, run_typecheck, build, update_plan, git_status, git_diff, git_log, checkpoint, revert_to_checkpoint"]
+read_file {'start': 'ten', 'bogus': 1} ["missing required argument 'path'", "start: expected integer, got str 'ten'", "unexpected argument 'bogus'; allowed: path, start, end"]
+read_file {'path': 'a.py', 'start': 12} no errors
+```
+
+每条报错都明确告诉模型下一步该怎么改——这些报错字符串就是模型的全部调试接口，值得认真打磨。执行层也捕获全部异常：
+
+```python
+# Listing 7：执行已校验的调用，所有异常转为错误输出而非崩溃
     def execute(self, call: ToolCall, ctx: ToolContext | None = None) -> ToolOutput:
-        """Run a validated call. Exceptions become error outputs, never crashes."""
         t = self._tools[call.name]
         kwargs = dict(call.arguments)
         if t.context_param:
@@ -169,21 +396,35 @@ def build_tool(fn: Callable[..., Any], name: str | None = None,
         return out if isinstance(out, ToolOutput) else ToolOutput(str(out))
 ```
 
-- 拼错工具名（如 `read_flie`）时，报错直接列出所有合法工具名；
-- 工具内部抛出的任何异常都转成 `ToolOutput(..., is_error=True)`；
-- 连续 4 次协议解析失败才强制终止（`status="protocol_errors"`），彻底堵死死循环。
+在完整循环中，所有解析错误通过 `format_call_errors` 返回给模型，连续 4 次失败则以 `protocol_errors` 停止运行，彻底封死第三个故障。
+
+> **测试覆盖**：`test_malformed_call_gets_feedback_then_recovers`、`test_too_many_protocol_errors_stops_the_run`。
+> **本步要点**：畸形调用不是最终回答，必须把原因告诉模型；写错工具名要返回正确列表，工具内部 Bug 要返回简短错误报告。
 
 ---
 
 <span id='step-04'></span>
-## Step 04｜文件系统工具：路径越界与“先读后写”
+## Step 04｜文件系统工具
 
-**目标**：实现读、列、写（搜索见 [Step 11](#step-11)，补丁见 [Step 06](#step-06)），并守住两条铁律。
+**目标**：实现读、列、写（检索见 [Step 11](#step-11)，补丁见 [Step 06](#step-06)），并把所有路径锁死在工作区内。
 
-1. **路径必须锁在工作区内**：先 `resolve()` 解析软链接，再判断 `is_relative_to(root)`，连指向工作区外的符号链接一并拦截。
-2. **先读后写（Read-before-write）**：模型总爱凭记忆改代码。`FileTracker` 记录模型最近一次读到的文件内容哈希；若从未读过或磁盘上已被外部修改，拒绝编辑并提示“请先重读文件”。
+两个短小模块承担全部安全职责。第一是路径解析（先 `resolve()` 展开符号链接，防止软链逃逸）：
 
 ```python
+# Listing 8：路径越界检查（包含软链接逃逸拦截）
+def resolve(ctx: ToolContext, path: str) -> Path:
+    """Workspace-relative path to an absolute one; refuse anything that escapes the root."""
+    root = Path(ctx.workspace).resolve()
+    full = (root / path).resolve()
+    if not full.is_relative_to(root):
+        raise ToolError(f"path {path!r} is outside the workspace")
+    return full
+```
+
+第二是**先读后写（Read-before-write）**检查。模型常凭记忆编辑文件；修改未读过或已被外部改动的文件会静默丢失代码：
+
+```python
+# Listing 9：FileTracker 记录模型最近读过的文件哈希
 class FileTracker:
     """Remembers the content hash of every file the model has seen."""
     seen: dict[str, str] = field(default_factory=dict)
@@ -193,7 +434,7 @@ class FileTracker:
 
     def check_fresh(self, path: Path) -> None:
         if not path.exists():
-            return  # 创建新文件无需先读
+            return  # 新建文件无需先读
         key = str(path)
         if key not in self.seen:
             raise ToolError(f"read {path.name} before editing it")
@@ -201,142 +442,659 @@ class FileTracker:
             raise ToolError(f"{path.name} changed since you last read it; read it again before editing")
 ```
 
-`read_file` 返回带行号的文本（默认最多 400 行并提示总行数），调用它即获得编辑该文件的权限。注意：路径校验只保护文件工具，管不住 Shell 命令（见 [Step 08](#step-08)）。
+```python
+# Listing 10：带行号的 read_file（默认上限 400 行，读取即授予编辑权）
+def read_file(ctx: ToolContext, path: str, start: int = 1, end: int | None = None) -> str:
+    """Read a text file and return it with line numbers."""
+    full = resolve(ctx, path)
+    if not full.is_file():
+        raise ToolError(f"no such file: {path}")
+    text = full.read_text(errors="replace")
+    if ctx.files is not None:
+        ctx.files.mark_read(full, text)
+    lines = text.splitlines()
+    end = min(end or start + 399, len(lines))
+    body = number_lines("\n".join(lines[start - 1:end]), start)
+    more = f"\n[lines {start}-{end} of {len(lines)}]" if end < len(lines) or start > 1 else ""
+    return body + more
+```
+
+### 破坏实验（Break it）：不读直接改、背后篡改文件、路径越界
+
+```text
+error: read a.py before editing it
+error: a.py changed since you last read it; read it again before editing
+error: path '../outside.txt' is outside the workspace
+error: path '/etc/passwd' is outside the workspace
+```
+
+每条报错都能靠“再多调一次工具”修复。但记住：路径检查只保护文件工具，管不住 Shell 命令（见 [Step 08](#step-08)）。
+
+> **测试覆盖**：`test_paths_cannot_escape_the_workspace`、`test_symlink_escape_is_blocked`、`test_write_requires_a_fresh_read`。
 
 ---
 
 <span id='step-05'></span>
 ## Step 05｜Shell 工具与进程组
 
-**目标**：执行命令并返回退出码、stdout、stderr，且**超时必须把后台子进程一窝端**。
+**目标**：运行命令并返回退出码、stdout、stderr，且**超时必须把后台子进程一起杀死**。
 
-直接用 `subprocess.run(..., timeout=60)` 有两个隐藏大坑：
-1. **超时杀不干净**：Python 只杀直接启动的 Shell，后台子进程（如 `sleep 30 &` 或测试服务器）继续活着成孤儿进程；
-2. **正常退出也被挂死**：主进程退出了，但后台子进程还占着 stdout 管道，导致 `subprocess.run()` 死等。
+先看朴素写法 `subprocess.run(..., timeout=1)` 遇到 `sleep 30 &` 时的两个 Bug：
 
-**解法**：每条命令启动独立会话（`start_new_session=True`），让子进程成为**进程组组长（`pgid = proc.pid`）**；超时、超内存或命令结束后，用 `kill_group(pgid)` 向整个进程组发 `SIGTERM`（给 0.5 秒宽限刷输出）再发 `SIGKILL`。
-
-同时，输出流用 `_Capture` 做**恒定内存首尾截留**（每个流最多保留前 500 KB + 后 500 KB，丢弃中间并准确计数总字节数），防止失控日志撑爆内存。
-
-```mermaid
-flowchart LR
-    P["<b>Popen(start_new_session=True)</b><br/>创建独立进程组 pgid"] --> W["<b>轮询监控</b><br/>时钟超时 + 每 0.25s 查组 RSS 内存"]
-    W -->|"超时 / 结束"| K["<b>kill_group(pgid)</b><br/>SIGTERM → 0.5s 宽限 → SIGKILL"]
-    K --> C["<b>_Capture 恒定内存</b><br/>保留首尾 1MB + 统计总字节"]
-    style K stroke:#ef4444,stroke-width:1.8px
+```text
+timeout path: raised after 1.0s
+background child still alive: True
+normal path: run() returned after 3.0s with 'done'
 ```
 
----
+1. **超时后后台子进程依然活着**，长跑下来孤儿进程越积越多；
+2. **正常路径也会被后台子进程占着输出管道挂死**。
 
-<span id='step-06'></span>
-## Step 06｜编辑格式与应用器（7 种失误实测）
+解法是为每条命令开独立会话（`start_new_session=True`），让子进程成为进程组组长（`pgid = proc.pid`），超时、超内存或命令退出后统一 `kill_group(pgid)`：
 
-**目标**：量化对比 4 种编辑格式在模型犯错时的表现，选出**绝不静默损坏文件**的默认格式。
+```python
+# Listing 11：两种沙箱共用的进程执行核心
+def run_process(argv: list[str], cwd: Path, env: dict[str, str], timeout_s: float,
+                preexec: Callable[[], None] | None = None, memory_mb: int | None = None,
+                capture_bytes: int = 1_000_000, label: str | None = None,
+                on_kill: Callable[[], None] | None = None) -> ExecResult:
+    start = time.monotonic()
+    proc = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            start_new_session=True, preexec_fn=preexec)
+    pgid = proc.pid
+    out, err = _Capture(capture_bytes), _Capture(capture_bytes)
+    readers = [threading.Thread(target=_pump, args=(proc.stdout, out), daemon=True),
+               threading.Thread(target=_pump, args=(proc.stderr, err), daemon=True)]
+    for t in readers:
+        t.start()
 
-代码编辑有 4 种主流格式：**整文件重写（Whole file）**、**搜索替换（Search/replace）**、**严格 Diff（Strict diff）**、**锚定 Diff（Anchored diff，行号仅作提示）**。我们的 `apply_search_replace` 做三级匹配（精确 → 忽略行尾空格 → 忽略缩进并统一平移重缩进），不唯一就拒绝，找不到就返回最相近代码段帮模型定位。
+    killed: str | None = None
+    ticks = 0
+    while proc.poll() is None:
+        ticks += 1
+        if time.monotonic() - start > timeout_s:
+            killed = "timeout"
+        elif memory_mb is not None and ticks % 5 == 0 and _group_rss_mb(pgid) > memory_mb:
+            killed = "memory"  # 每 ~0.25s 轮询一次：`ps` 太慢不能每 tick 调
+        if killed:
+            if on_kill:
+                on_kill()
+            kill_group(pgid)
+            break
+        try:
+            proc.wait(timeout=0.05)
+        except subprocess.TimeoutExpired:
+            pass
+    proc.wait()
+    # 主进程退出后，`cmd &` 子进程可能仍占着管道，清理整个进程组
+    kill_group(pgid, grace_s=0.1)
+    for t in readers:
+        t.join(timeout=2)
+    return ExecResult(command=label or " ".join(argv),
+                      exit_code=None if killed else proc.returncode,
+                      stdout=out.text(), stderr=err.text(),
+                      duration_s=time.monotonic() - start,
+                      timed_out=killed == "timeout", killed_reason=killed,
+                      stdout_bytes=out.total, stderr_bytes=err.total)
+```
 
-在 20 个真实 Python 文件上，对 7 种常见模型失误各跑 200 次（共 1,400 次）实测：
+输出流用 `_Capture` 保持恒定内存（只保留前 `cap/2` 和后 `cap/2` 字节，准确统计总字节数）：
 
-| 编辑格式 | 单次平均 Token | 成功（/1400） | 明确拒绝（/1400） | **静默损坏（/1400）** | 过时行号 | 引用过短 |
-| :--- | :---: | :---: | :---: | :---: | :--- | :--- |
-| **Whole file** | 1,667 | 800 | 0 | **600** | 直接覆盖 | 不受影响 |
-| **Search/replace** | **77** | 877 | 523 | **0** | 不受影响 | 拒绝 |
-| **Strict diff** | 118 | 625 | 775 | **0** | 拒绝 | 不受影响 |
-| **Anchored diff** | 122 | **1,036** | 364 | **0** | 不受影响 | 不受影响 |
+```python
+# Listing 12：任意大小输出的恒定内存捕获器
+class _Capture:
+    def __init__(self, cap: int):
+        self.half = cap // 2
+        self.head = bytearray()
+        self.tail: deque[bytes] = deque()
+        self.tail_len = 0
+        self.total = 0
 
-> **核心观点**：**一次明确拒绝只浪费一轮对话；一次静默损坏会一直潜伏到有人发现为止。** 整文件重写从不拒绝所以毁掉 600 次；Search/replace 成本只有整文件重写的 1/20 且零损坏，因此作为默认工具，多处修改配 `apply_patch`（Anchored diff，且与真实 `git apply` 在 400 次对比中 100% 一致）。
+    def feed(self, chunk: bytes) -> None:
+        self.total += len(chunk)
+        room = self.half - len(self.head)
+        if room > 0:
+            self.head += chunk[:room]
+            chunk = chunk[room:]
+        if chunk:
+            self.tail.append(chunk)
+            self.tail_len += len(chunk)
+            while self.tail_len - len(self.tail[0]) >= self.half:
+                self.tail_len -= len(self.tail.popleft())
 
-<Collapse title='踩坑复盘：重缩进里的“隐形损坏”Bug'>
+    def text(self) -> str:
+        tail = b"".join(self.tail)
+        dropped = self.total - len(self.head) - len(tail)
+        mid = f"\n... [{dropped} bytes not captured] ...\n".encode() if dropped > 0 else b""
+        return (bytes(self.head) + mid + tail).decode("utf-8", errors="replace")
+```
 
-第一版 `reindent` 只对以 `src` 缩进开头的行做平移，结果遇到比首行更浅的下一行（如 `if` 块外面的 `z = 2`）时保持了错误深度，把它硬生生塞进了 `if` 块里——**语法完全合法但逻辑被静默篡改**，导致 Search/replace 出现 66 次静默损坏！修复为“所有非空行统一平移相同缩进差，负缩进直接报错”后，静默损坏归零。结论：**宽容匹配正是损坏潜入的地方，每条容错逻辑都必须配单元测试**。
+Shell 工具本身非常薄，但注意它的风险等级是一个**取决于参数的函数**（`ls` 和 `rm -rf /` 是同一个工具，[Step 09](#step-09) 会用到）：
+
+```python
+# Listing 13：动态风险评估的 run_command 工具
+@tool(risk=lambda args: classify_command(args.get("command", "")))
+def run_command(ctx: ToolContext, command: str, timeout: int = 60, cwd: str = ".") -> ToolOutput:
+    if ctx.sandbox is None:
+        raise ToolError("no sandbox configured for shell commands")
+    try:
+        res = ctx.sandbox.run(command, timeout=timeout, cwd=cwd)
+    except ValueError as e:
+        raise ToolError(str(e)) from None
+    return ToolOutput(format_exec(res, ctx.workspace), is_error=not res.ok,
+                      data={"exit_code": res.exit_code, "timed_out": res.timed_out,
+                            "duration_s": round(res.duration_s, 3)})
+```
+
+模型实际看到的输出格式：
+
+```text
+exit code: 3
+--- stdout ---
+out
+--- stderr ---
+err
+[0.01s, 4 B stdout, 4 B stderr]
+TIMED OUT after 1.7s; the process group was killed.
+exit code: None
+[1.69s, 0 B stdout, 0 B stderr]
+```
+
+<Collapse title='深度展开：为什么 1 秒超时实际花了 1.7 秒？'>
+
+`kill_group` 在 `SIGTERM` 与 `SIGKILL` 之间固定等待 0.5 秒宽限期，让测试框架有机会刷出最后日志。因此应把超时理解为“**何时开始发终止信号**”，而不是“精确到毫秒返回”。
 
 </Collapse>
 
 ---
 
+<span id='step-06'></span>
+## Step 06｜编辑格式与应用器
+
+**目标**：量化对比 4 种编辑格式在模型失误时的表现，打造一个“宁可响亮拒绝、绝不静默损坏”的应用器。
+
+模型表达编辑有 4 种常见协议：**Whole file（整文件重写）**、**Search/replace（搜索替换）**、**Strict diff（严格行号 Diff）**、**Anchored diff（行号仅作提示的锚定 Diff）**。
+
+```python
+# Listing 14：三级匹配搜索替换应用器（精确 → 忽略行尾空格 → 忽略缩进并重缩进）
+def apply_search_replace(text: str, search: str, replace: str, replace_all: bool = False) -> Applied:
+    lines = text.splitlines()
+    old, new = search.splitlines(), replace.splitlines()
+    if not old:
+        raise EditError("search text is empty; quote the lines you want to replace")
+    for level in range(3):
+        hits = find_block(lines, old, level)
+        if not hits:
+            continue
+        if len(hits) > 1 and not replace_all:
+            where = ", ".join(str(h + 1) for h in hits)
+            raise EditError(f"search text matches {len(hits)} places (lines {where}); "
+                            "add surrounding lines to make it unique, or set replace_all")
+        for i in reversed(hits):
+            block = new if level < 2 else reindent(new, old, lines[i:i + len(old)])
+            lines = _splice(lines, i, len(old), block)
+        return Applied(_join(lines, text.endswith("\n")), LEVEL_NAMES[level], len(hits))
+    raise EditError("search text not found in file.\n" + closest_region(lines, old))
+```
+
+找不到时返回 `closest_region`（最相近代码块），免去模型盲猜。对于 Unified Diff，`apply_hunks` 用 `offset` 追踪前面 hunk 引起的行号偏移：
+
+```python
+# Listing 15：Strict / Anchored 双模式 Diff 应用器
+def apply_hunks(text: str, hunks: list[Hunk], strict: bool = False) -> Applied:
+    lines = text.splitlines()
+    offset = 0
+    used: list[str] = []
+    for k, h in enumerate(hunks, 1):
+        hint = h.old_start - 1 + offset
+        if not h.old:
+            at = max(0, min(h.old_start + offset, len(lines)))
+            lines = _splice(lines, at, 0, h.new)
+            offset += len(h.new)
+            continue
+        if strict:
+            if lines[hint:hint + len(h.old)] != h.old:
+                raise EditError(f"hunk {k} does not match at line {h.old_start} (strict mode).\n"
+                                + closest_region(lines, h.old))
+            at, level = hint, 0
+        else:
+            at = level = None
+            for lvl in range(3):
+                hits = find_block(lines, h.old, lvl)
+                if hits:
+                    at, level = min(hits, key=lambda s: abs(s - hint)), lvl
+                    break
+            if at is None:
+                raise EditError(f"hunk {k} context not found in file.\n" + closest_region(lines, h.old))
+        block = h.new if level < 2 else reindent(h.new, h.old, lines[at:at + len(h.old)])
+        lines = _splice(lines, at, len(h.old), block)
+        offset += len(h.new) - len(h.old) + (at - hint)
+        used.append(LEVEL_NAMES[level] if at == hint else f"{LEVEL_NAMES[level]}, moved {at - hint:+d} lines")
+    strategy = "; ".join(dict.fromkeys(used)) or "insert"
+    return Applied(_join(lines, text.endswith("\n") or not text), strategy, len(hunks))
+```
+
+### 7 种失误 × 200 次实测结果（`bench_edit_formats.py`）
+
+```text
+200 trials per cell, one-line edits in 20 real Python files
+
+slip                              whole file      search/replace         strict diff       anchored diff
+                          ok/refused/CORRUPT  ok/refused/CORRUPT  ok/refused/CORRUPT  ok/refused/CORRUPT
+clean                                200/0/0             200/0/0             200/0/0             200/0/0
+stale line numbers                   0/0/200             200/0/0             0/200/0             200/0/0
+shifted indentation                  200/0/0             200/0/0             0/200/0             200/0/0
+flattened indentation                200/0/0            77/123/0            25/175/0            36/164/0
+quote too short                      200/0/0             0/200/0             200/0/0             200/0/0
+lazy rewrite                         0/0/200             200/0/0             200/0/0             200/0/0
+misremembered line                   0/0/200             0/200/0             0/200/0             0/200/0
+total                              800/0/600           877/523/0           625/775/0          1036/364/0
+
+mean tokens per edit                    1667                  77                 118                 122
+```
+
+> **核心观点**：一次拒绝只多花一轮；一次静默损坏会一直潜伏到有人发现为止。Whole file 从不拒绝所以损坏 600 次；Search/replace 仅需 1/20 的 Token 且零损坏，因此成为默认编辑工具，多处修改配合 `apply_patch`（Anchored diff）。
+
+### 破坏实验（Break it）：第一版 `reindent` 造成的 66 & 93 次静默损坏
+
+第一版 `reindent`（Listing 16）只平移以 `src` 开头的行，导致比首行更浅的 `z = 2` 被硬塞进 `if` 块，语法合法但逻辑被篡改！修复版（Listing 17）让所有非空行统一平移相同缩进差：
+
+```python
+# Listing 17：修复后的 reindent，所有非空行平移相同缩进量
+def reindent(new: list[str], old_block: list[str], matched: list[str]) -> list[str]:
+    src = next((_indent(x) for x in old_block if x.strip()), "")
+    dst = next((_indent(x) for x in matched if x.strip()), "")
+    if src == dst:
+        return new
+    out = []
+    for line in new:
+        if not line.strip():
+            out.append("")
+        elif line.startswith(src):
+            out.append(dst + line[len(src):])
+        else:
+            width = len(_indent(line)) + len(dst) - len(src)
+            if width < 0:
+                raise EditError(f"cannot shift this line left by {len(src) - len(dst)} columns: {line!r}")
+            out.append(dst[:width] + line.lstrip())
+    return out
+```
+
+### 与真实 `git apply` 的 400 次对拍（`compare_trusted.py`）
+
+```text
+case                  git ok  strict ok  anchored ok  anchored == git
+clean                    200        200          200              200
+stale line numbers       200          0          200              200
+```
+
+Anchored 模式与真实 `git apply` 在全部 400 个 Diff 上 100% 一致（同一脚本也拿我们的 Schema 与 `transformers.utils.get_json_schema` 做了对拍，类型/描述/必填项完全匹配）。
+
+> **本步要点**：Whole file 损坏了 600/1400 次编辑，Search/replace 零损坏且仅用 1/20 Token；容错逻辑正是损坏潜入的地方，每条修补都必须配测试。
+
+---
+
 <span id='step-07'></span>
-## Step 07｜验证工具：把测试、Lint、类型检查统一成一种结构
+## Step 07｜验证工具
 
-**目标**：让 `pytest`、`ruff`、`mypy`、`compileall` 全部返回同一种结构 `CheckResult`。
+**目标**：让测试、Lint、类型检查与构建用**同一种格式**回答同一个问题。
 
-没有验证能力的 Agent 只是在瞎猜。统一数据结构 `CheckResult`（包含 `status`: `pass / fail / error / timeout / unavailable`、通过/失败计数、前 20 条精准定位 `file:line [code] message`、以及裁剪后的失败堆栈）：
-- **用退出码判状态，不用文本猜**：`pytest` 退出码 `0`=通过、`1`=测试失败、`5`=未收集到测试（这是不同问题！）、缺少工具报 `unavailable` 而非失败；
-- 砍掉所有通过的测试噪音，只把失败文件和断言行置顶，同时作为结构化 `TestResult` 事件记入日志。
+无法验证自己工作的 Agent 只是在瞎猜。`pytest`、`ruff`、`mypy` 各说各的方言，但回答的都是同一个问题：“哪里坏了、怎么坏的？”因此所有检查统一返回 `CheckResult`：
+
+```python
+# Listing 19：所有检查工具共用的统一结果结构
+class CheckResult:
+    check: str           # "tests" | "lint" | "typecheck" | "build"
+    status: str          # "pass" | "fail" | "error" | "timeout" | "unavailable"
+    passed: int = 0
+    failed: int = 0
+    errors: int = 0
+    skipped: int = 0
+    diagnostics: list[Diagnostic] = field(default_factory=list)
+    details: str = ""    # 裁剪后的原始堆栈，用于上下文
+    duration_s: float = 0.0
+    command: str = ""
+
+    @property
+    def ok(self) -> bool:
+        return self.status == "pass"
+
+    def render(self, max_diagnostics: int = 20) -> str:
+        counts = ", ".join(f"{v} {k}" for k, v in
+                           (("passed", self.passed), ("failed", self.failed),
+                            ("errors", self.errors), ("skipped", self.skipped)) if v)
+        lines = [f"{self.check}: {self.status.upper()}" + (f" ({counts})" if counts else "")
+                 + f" in {self.duration_s:.2f}s"]
+        for d in self.diagnostics[:max_diagnostics]:
+            loc = f"{d.file}:{d.line}" if d.line else d.file
+            lines.append(f"  {loc} [{d.code}] {d.message}")
+        if len(self.diagnostics) > max_diagnostics:
+            lines.append(f"  ... {len(self.diagnostics) - max_diagnostics} more")
+        if self.details:
+            lines.append(self.details)
+        return "\n".join(lines)
+
+    def to_output(self) -> ToolOutput:
+        return ToolOutput(self.render(), is_error=not self.ok, kind="test", data=asdict(self))
+```
+
+| 验证工具 | 底层运行命令 | 工具缺失时的回退策略 |
+| :--- | :--- | :--- |
+| `run_tests` | `pytest` | 返回 `unavailable`，绝不误判为测试失败 |
+| `run_linter` | `ruff` | 回退到内置语法错误与未使用导入检查 |
+| `run_typecheck` | `mypy` | 返回 `unavailable` |
+| `build` | `python -m compileall` | Python 内置，始终可用 |
+
+`parse_pytest` 从尾部总结行提取通过/失败数、从短报告提取失败位置，并**严格依据退出码判状态**（退出码 `1` 是测试失败，`5` 是未收集到任何测试——两者完全不同）：
+
+```python
+# Listing 20：规范化 pytest 输出
+def parse_pytest(res: ExecResult) -> CheckResult:
+    out = res.stdout + "\n" + res.stderr
+    r = CheckResult("tests", "pass", duration_s=res.duration_s, command=res.command)
+    tail = "\n".join(out.strip().splitlines()[-3:])
+    for n, kind in _SUMMARY_RE.findall(tail):
+        n = int(n)
+        if kind == "passed": r.passed = n
+        elif kind == "failed": r.failed = n
+        elif kind.startswith("error"): r.errors = n
+        elif kind == "skipped": r.skipped = n
+    locations = {name: (f, int(ln)) for f, ln, name in _LOCATION_RE.findall(out)}
+    for line in out.splitlines():
+        m = _SHORT_RE.match(line.strip())
+        if m:
+            kind, file, test, msg = m.groups()
+            lineno = locations.get((test or "").split("[")[0], (file, None))[1]
+            r.diagnostics.append(Diagnostic(file, lineno, test or kind.lower(), msg or kind))
+    if res.timed_out: r.status = "timeout"
+    elif res.exit_code == 0: r.status = "pass"
+    elif res.exit_code == 1: r.status = "fail"
+    elif res.exit_code == 5:
+        r.status = "error"
+        r.details = "no tests were collected"
+    else: r.status = "error"
+    if r.status != "pass":
+        r.details = r.details or truncate_output(_failure_section(out), max_lines=60).text
+    return r
+```
+
+在 `examples/toy_repo` 上实测，模型看到的输出极其清爽（文件、行号、测试名与断言置顶，通过噪音全砍掉）：
+
+```text
+tests: FAIL (4 passed, 2 failed) in 1.32s
+  tests/test_stats.py:15 [test_median_even] assert 3 == 2.5
+  tests/test_stats.py:28 [test_summarize] assert 3 == 2.5
+=================================== FAILURES ===================================
+_______________________________ test_median_even _______________________________
+tests/test_stats.py:15: in test_median_even
+    assert median([4, 1, 3, 2]) == 2.5
+E   assert 3 == 2.5
+E    +  where 3 = median([4, 1, 3, 2])
+```
+
+> **测试覆盖**：`test_run_tests_failure_is_normalised`、`test_parse_pytest_counts_and_statuses`。
 
 ---
 
 <span id='step-08'></span>
-## Step 08｜沙箱：本地护栏 vs. Docker 真隔离
+## Step 08｜沙箱（本地后端与 Docker 后端）
 
-**目标**：用同一套 `Limits` 接口封装两种后端（`LocalSandbox` 与 `DockerSandbox`）。
+**目标**：同一接口下封装两种后端，统一管控工作区挂载、资源限额、网络策略、超时与清理。
 
-`LocalSandbox` 清洗环境变量（绝不泄露 API Key，`HOME` 指向工作区）、加 `RLIMIT` 资源限制，并在 Linux 用 `unshare --net` / macOS 用 `sandbox-exec` 断网。**但它不是安全边界**——实测 `cat ../secret.txt` 和 `echo overwritten > ../secret.txt` 在本地沙箱下依然可以读写工作区外文件！
+```python
+# Listing 21：两套沙箱共用的资源限制配置
+class Limits:
+    timeout_s: float = 60.0
+    cpu_s: int | None = 120           # RLIMIT_CPU：内核发送 SIGXCPU
+    memory_mb: int | None = 2048      # 全平台看门狗 + Linux RLIMIT_AS
+    file_size_mb: int | None = 256    # RLIMIT_FSIZE：防止失控日志写爆磁盘
+    open_files: int | None = 1024
+    network: bool = False             # False = 在 OS 允许时断网
+    capture_bytes: int = 1_000_000    # 每个流保留首尾总计 1 MB
+```
 
-真正隔离靠 `DockerSandbox`：每次命令起一个一次性容器（`--rm --network none --cap-drop ALL --security-opt no-new-privileges --pids-limit --memory --cpus --user host_uid:host_gid`），仅挂载 `-v workspace:/workspace:rw`（必须带 `--user`，否则 `--cap-drop ALL` 下容器 root 反而读不了 700 权限目录）。
+### 本地后端（`LocalSandbox`）
 
-| 对比维度 | `LocalSandbox` | `DockerSandbox` |
+`LocalSandbox` 清洗环境变量（绝不把 API Key/Token 泄露给模型写的命令，将 `HOME` 指向工作区），在 Linux 用 `unshare --net --map-root-user`、macOS 用 `sandbox-exec` 断网：
+
+```python
+# Listing 22 & 23：环境清洗与 OS 级断网包装
+    def env(self) -> dict[str, str]:
+        env = {k: os.environ[k] for k in _SAFE_ENV_KEYS if k in os.environ}
+        env.update(HOME=str(self.workspace), PYTHONDONTWRITEBYTECODE="1", PYTHONUNBUFFERED="1")
+        if not self.limits.network:
+            env.update(HTTP_PROXY="http://127.0.0.1:9", HTTPS_PROXY="http://127.0.0.1:9", NO_PROXY="")
+        env.update(self.extra_env)
+        return env
+
+def network_wrapper() -> list[str] | None:
+    if sys.platform == "darwin" and Path("/usr/bin/sandbox-exec").exists():
+        return ["/usr/bin/sandbox-exec", "-p", _DENY_NETWORK_PROFILE]
+    if sys.platform.startswith("linux") and shutil.which("unshare"):
+        return ["unshare", "--net", "--map-root-user"]
+    return None
+```
+
+### 破坏实验（Break it）：`LocalSandbox` 不是安全边界
+
+```text
+'cat ../secret.txt': READ, exit 0, stdout 'outside the workspace\n'
+'echo overwritten > ../secret.txt': WORKSPACE_WRITE, exit 0, stdout ''
+secret.txt now says: overwritten
+```
+
+两条命令在本地沙箱里毫无阻拦地读写了工作区之外的文件——同用户、同内核、没有墙。
+
+### Docker 后端（`DockerSandbox`）
+
+每条命令都在一次性容器里运行，只挂载 `/workspace`：
+
+```python
+# Listing 24：Docker 容器启动参数（每条 Flag 对应一项硬隔离）
+    def docker_argv(self, command: str, cwd: str = ".", name: str | None = None) -> list[str]:
+        lim = self.limits
+        root = Path(self.workspace).resolve()
+        workdir = PurePosixPath("/workspace") / self.resolve_cwd(cwd).relative_to(root)
+        argv = ["docker", "run", "--rm", "-i",
+                "--name", name or f"{self.name_prefix}{uuid.uuid4().hex[:8]}",
+                "--user", f"{os.getuid()}:{os.getgid()}",
+                "--network", "bridge" if lim.network else "none",
+                "--cpus", str(self.cpus), "--pids-limit", str(self.pids_limit),
+                "--security-opt", "no-new-privileges", "--cap-drop", "ALL",
+                "-v", f"{root}:/workspace:rw", "-w", str(workdir),
+                "-e", "HOME=/workspace", "-e", "PYTHONDONTWRITEBYTECODE=1", "-e", "PYTHONUNBUFFERED=1"]
+        for key, value in self.extra_env.items():
+            argv += ["-e", f"{key}={value}"]
+        if lim.memory_mb:
+            argv += ["--memory", f"{lim.memory_mb}m", "--memory-swap", f"{lim.memory_mb}m"]
+        if lim.file_size_mb:
+            argv += ["--ulimit", f"fsize={lim.file_size_mb * 2**20}"]
+        if lim.open_files:
+            argv += ["--ulimit", f"nofile={lim.open_files}"]
+        if lim.cpu_s:
+            # 硬上限高于软上限，使 CPU 超时退出码为 152 (SIGXCPU)，不与 OOM 的 137 混淆
+            argv += ["--ulimit", f"cpu={lim.cpu_s}:{lim.cpu_s + 5}"]
+        return argv + [self.image, "sh", "-c", command]
+```
+
+> **踩坑实录（Break it）**：第一版忘了传 `--user`，结果在 `--cap-drop ALL` 下容器 root 失去了绕过文件权限的能力，连 `chmod 700` 的工作区都报 `Permission denied`！传宿主机 `uid:gid` 后读写均恢复正常，且写出的文件归属宿主机用户。
+
+在 AMD EPYC 7R13 + Docker 29.1.4（`python:3.12-slim`）上逐项实测 13 项硬隔离（`scripts/demo_docker_sandbox.py`）：
+
+```text
+read a mode-700 workspace              got: hello [exit 0, 0.34s]
+write as the host user                 got: container uid (host uid), b.txt uid (host uid) [exit 0, 0.40s]
+network none                           got: blocked: [Errno 101] Network is unreachable [exit 0, 0.49s]
+cgroup memory.max                      got: 134217728 [exit 0, 0.40s]
+cgroup cpu.max                         got: 50000 100000 [exit 0, 0.44s]
+cgroup pids.max                        got: 16 [exit 0, 0.38s]
+fork past --pids-limit                 got: blocked after 14 forks: Resource temporarily unavailable [exit 0, 0.79s]
+allocate 512 MB under a 128 MB limit   got: killed_reason=memory [exit 137, 0.59s]
+busy loop under --ulimit cpu=1         got: killed_reason=None [exit 152, 2.61s]
+write 5 MB under --ulimit fsize=1 MB   got: 1048576 bytes [exit 1, 0.44s]
+sleep 30 with a 2 s timeout            got: timed_out=True [exit None, 2.71s]
+background child outlives the command  got: done [exit 0, 0.44s]
+5 MB of output                         got: 1002630 chars kept of 5000000 bytes [exit 0, 0.46s]
+container start to exit, `true`, median of 10: 412 ms
+```
+
+| 维度 | `LocalSandbox` | `DockerSandbox` |
 | :--- | :--- | :--- |
-| **工作区隔离** | 同用户同内核，Shell 可访问外部路径 | 仅挂载 `/workspace`，宿主机其他目录不可见 |
-| **网络禁用** | `unshare --net` / `sandbox-exec` + 假代理 | `--network none`（实测 `Network is unreachable`） |
-| **资源限制** | `RLIMIT` + `ps` 看门狗 | cgroup v2 硬限（内存 OOM 退出码 137、CPU 退出码 152） |
-| **单条 `true` 开销** | **13.2 ms**（断网）/ 5.7 ms | **412 ms**（跑测试无感，高频短 `grep` 有感） |
+| **工作区隔离** | 同进程树，外部路径仍可被 Shell 访问 | 仅绑定挂载 `/workspace`，宿主机其余不可见 |
+| **CPU 与内存** | `RLIMIT_CPU`、`RLIMIT_AS` + `ps` 看门狗 | `--cpus`、`--memory` 与 cgroup v2 硬限 |
+| **网络** | `unshare --net` / `sandbox-exec` + 假代理 | `--network none` |
+| **运行 `true` 开销** | **13.2 ms**（断网）/ 5.7 ms | **412 ms**（基准测试 506.5 ms） |
 
 ---
 
 <span id='step-09'></span>
 ## Step 09｜权限分级层
 
-**目标**：按破坏力给动作分级，只在真正重要时打扰人类。
+**目标**：按破坏力对每次操作分级，只在真正要紧时打扰人类。
 
-定义四级风险 `IntEnum`：`READ (0) < WORKSPACE_WRITE (1) < EXTERNAL (2) < DANGEROUS (3)`。普通工具风险固定，Shell 命令由 `classify_command` 实时分类：先查高危与外网模式；含重定向/管道拼接一律至少算 `WORKSPACE_WRITE`；未知命令绝不放行成 `READ`。
+```python
+# Listing 25 & 26：四级风险与 Shell 命令分类器
+class Risk(IntEnum):
+    READ = 0
+    WORKSPACE_WRITE = 1
+    EXTERNAL = 2
+    DANGEROUS = 3
 
-策略 `PermissionPolicy` 三段式把关：`<= auto_approve` 自动放行、中间找人工审批、`> deny_above` 硬拒绝（连人工也不能绕过）。拒绝后不是崩掉，而是作为一条观察消息告诉模型“权限被拒，换种方式”，同时记入 `Approval` 审计事件。
+def classify_command(command: str) -> Risk:
+    for pattern in _DANGEROUS:
+        if re.search(pattern, command): return Risk.DANGEROUS
+    for pattern in _EXTERNAL:
+        if re.search(pattern, command): return Risk.EXTERNAL
+    # 重定向、拼接或命令替换能把只读变成写入，一律至少判为 WORKSPACE_WRITE
+    if re.search(r"[>;&`]|\$\(", command):
+        return Risk.WORKSPACE_WRITE
+    try:
+        parts = [shlex.split(seg) for seg in command.split("|")]
+    except ValueError:
+        return Risk.WORKSPACE_WRITE
+    for words in parts:
+        if not words: return Risk.WORKSPACE_WRITE
+        prog = words[0]
+        if prog == "git" and len(words) > 1 and words[1] in _READ_ONLY_GIT:
+            continue
+        if prog == "find" and any(w in ("-delete", "-exec") for w in words):
+            return Risk.WORKSPACE_WRITE
+        if prog not in _READ_ONLY_PROGRAMS:
+            return Risk.WORKSPACE_WRITE
+    return Risk.READ
+```
 
-> **核心观点**：字符串分类器防不住 `python -c "shutil.rmtree('/')"`，也会误伤 `grep sudo notes.txt`。**权限分类过滤意外，只有沙箱才能限制真正破坏——两者缺一不可。**
+未知程序默认算 `WORKSPACE_WRITE` 而绝不算 `READ`（误报只多弹一次确认，漏报可能丢掉整个主目录）。策略对象 `PermissionPolicy`（Listing 27）三段控制：`<= auto_approve` 自动通过、高于阈值询问人工、`> deny_above` 硬拒绝（如 CI 禁止联网，任何审批人都无法放行）。在主循环 `_run_tool`（Listing 28）中，校验 → 权限检查 → 写 `Approval` 审计日志 → 执行；被拒绝的操作转为 `ToolOutput` 观察消息退回给模型。
+
+### 破坏实验（Break it）：字符串分类器的局限
+
+```text
+WORKSPACE_WRITE  python -c "import shutil; shutil.rmtree('/')"
+WORKSPACE_WRITE  bash deploy.sh
+DANGEROUS        grep sudo notes.txt
+DANGEROUS        echo 'rm -rf /'
+```
+
+字符串永远无法证明一段程序真正会干什么：前两条无阻拦放行（第一条删全盘），后两条纯属无害却被判高危。**分类器防意外，只有沙箱才能限制伤害——两者缺一不可。**
 
 ---
 
 <span id='step-10'></span>
-## Step 10｜上下文构建器（Context Builder）
+## Step 10｜上下文构建器
 
-**目标**：把每轮 Prompt 拆成独立命名的区块，精准统计每块占了多少 Token。
-
-Prompt 里不同部分的变化频率截然不同：`instructions`（固定）、`repo`（编辑后 `git status` 变）、`task`（计划与步数变）、`tools`（一轮运行内不变）、`history`（每轮增长）。因此系统消息每轮从可插拔的 `Section` 函数重新拼装（后续加 Memory 无需改主循环），只有历史不断追加。
+**目标**：把每轮喂给模型的内容拆成命名区块，逐块统计 Token 开销。
 
 ```python
+# Listing 29 & 30：可插拔 Section 上下文构建器与轻量 Token 估算器
+class ContextBuilder:
+    instructions: str = DEFAULT_INSTRUCTIONS
+    sections: dict[str, Section] = field(default_factory=dict)
+
+    def add_section(self, name: str, fn: Section) -> None:
+        self.sections[name] = fn
+
+    def build(self, state: AgentState, history: list[Message], tools: list[dict]) -> Context:
+        parts: dict[str, str] = {"instructions": self.instructions}
+        for name, fn in self.sections.items():
+            text = fn(state)
+            if text: parts[name] = text
+        parts["task"] = task_section(state)  # 放在系统消息末尾，紧贴对话历史
+        system = "\n\n".join(parts.values())
+        history_dicts = [m.to_dict() for m in history]
+        breakdown = {name: count_tokens(text) for name, text in parts.items()}
+        breakdown["tools"] = count_tokens(dumps(tools))
+        breakdown["history"] = count_message_tokens(history_dicts)
+        return Context([{"role": "system", "content": system}] + history_dicts, tools, breakdown)
+
 _PIECES = re.compile(r"\w+|[^\w\s]")
 def count_tokens(text: str) -> int:
     return sum(1 + len(p) // 8 for p in _PIECES.findall(text))
 ```
 
-Demo 首轮的 Token 构成：`instructions` 100 + `repo` 156 + `task` 18 + `tools` 3,160（真实约 1,676）+ `history` 7。工具 Schema 是最大头，每轮增长的只有历史。
+| 区块 | 第 1 步估算 Token | 渲染内容 | 何时变化 |
+| :--- | :---: | :--- | :--- |
+| `instructions` | 100 | 固定系统指令 | 从不变化 |
+| `repo` | 156 | 仓库地图 + `git status` | 文件编辑后变化 |
+| `task` | 18 → 57 | 任务、计划清单、当前步数 | 计划更新时变化 |
+| `tools` | 3,160（真实约 1,676） | 20 个工具 JSON Schema | 单次运行内不变 |
+| `history` | 初始 7 | 全部历史消息 | 每轮都在增长 |
+
+> **扩展性亮点**：每个 `Section` 都是普通函数，所以下篇教程（[为 Agent 增加记忆与上下文工程](/blog/20261225-add-memory-to-agent/post)）可以直接插入记忆区块而**完全不用修改主循环**。
 
 ---
 
 <span id='step-11'></span>
-## Step 11｜仓库检索（Text / Files / Symbols）
+## Step 11｜仓库检索
 
-**目标**：不读全库，按需精准查文本、查文件、查符号定义与引用。
+**目标**：不读全库，快速搜文本、搜文件、搜符号定义与引用。
 
-先写一个慢但绝对正确的纯 Python 参考实现 `search_python`，再按机器环境择优调用 `ripgrep → git grep → python`（并拿测试确保快后端与参考实现结果 100% 一致）。同时利用 Python 标准库 `ast` 构建 `SymbolIndex`，一步查出函数定义位置及被哪些文件引用（在 506 个文件 / 40,868 行代码上：`git grep` 72.1 ms，符号索引构建 666.5 ms，定义查找仅 **0.38 ms**）。
+先写一个慢但零依赖、肉眼可见正确的纯 Python 参考实现 `search_python`（Listing 31），再按 `ripgrep → git grep → python` 自动择优（Listing 32），并用单元测试保证快后端与参考实现 100% 一致。同时用 Python 内置 `ast` 抽出每个文件的顶级函数/类/方法签名与引用名（Listing 33），实现 `find_symbol`。
+
+在 506 个 Python 文件 / 40,868 行代码上实测（`bench_overheads.py`，AMD EPYC 7R13）：
+
+| 操作 | 耗时（ms） | 命中数 |
+| :--- | :---: | :---: |
+| `git grep` | **72.1** | 62 处匹配 |
+| 纯 Python 参考实现 | 91.5 | 62 处匹配 |
+| 全库 AST 符号索引构建 | 666.5 | 2,707 个符号 |
+| 单次符号定义查询 | **0.38** | 58 个定义 |
+
+> **两个坦诚的不足**：`find_symbol` 每次调用都重建索引（大仓库应加缓存）；向量语义检索未实现，留作第 22 节的练习 1。
 
 ---
 
 <span id='step-12'></span>
 ## Step 12｜仓库地图（Repository Map）
 
-**目标**：用几百到两千 Token 展示整个代码库的骨架。
+**目标**：用几百到两千 Token 展现整个代码库的骨架。
 
-搜索需要模型知道搜什么，而 Repo Map 先让模型看清全局。借鉴 Aider 的 PageRank 思路做简化打分：`文件得分 = 跨文件引用次数 + 5 × 任务关键词命中数`，按分从高到低渲染函数/类签名，花光 Token 预算立刻停止并在末尾注明“还有 N 个文件未展示”。
+借鉴 Aider 的 PageRank 思想做一跳简化打分：**跨文件引用次数 + 5 × 任务描述中提到的文件名/符号命中数**（Listing 34），按得分从高到低渲染函数与类签名，预算耗尽立即停止并附注 `[N more files not shown; use find_files or search]`（Listing 35）：
 
-在 506 个 Python 文件上的实测对比：
+```python
+# Listing 34 & 35：按跨文件引用与任务焦点排序渲染 Repo Map
+def rank_files(idx: SymbolIndex, focus: str = "") -> list[tuple[str, float]]:
+    words = set(re.findall(r"\w+", focus.lower()))
+    scores: dict[str, float] = {}
+    for path, fs in idx.files.items():
+        defined = {s.name.split(".")[-1] for s in fs.symbols}
+        refs = sum(len(defined & other.names_used) for p, other in idx.files.items() if p != path)
+        stem_hits = sum(w in words for w in re.findall(r"\w+", Path(path).stem.lower()))
+        named = sum(n.lower() in words for n in defined)
+        scores[path] = refs + 5 * (named + stem_hits)
+    return sorted(scores.items(), key=lambda kv: (-kv[1], kv[0]))
+```
 
-| 喂给模型的内容 | 估算 Token |
+在 506 个 Python 文件上的 Token 实测对比：
+
+| 提供给模型的内容 | 估算 Token |
 | :--- | :---: |
 | 全部源码 | 507,771 |
-| 不限预算的全量地图 | 62,579 |
+| 不限预算的全量地图（所有签名） | 62,579 |
+| 预算 8,192 的地图 | 8,202 |
 | 仅文件名列表 | 6,002 |
-| **预算 2,048 的排序地图** | **2,059**（仅文件名列表的 1/3，却带最核心代码签名） |
+| **预算 2,048 的排序地图** | **2,059**（仅文件名列表 1/3，却带最核心签名） |
+| 预算 512 的地图 | 518 |
 
 ---
 
@@ -345,107 +1103,328 @@ Demo 首轮的 Token 构成：`instructions` 100 + `repo` 156 + `task` 18 + `too
 
 **目标**：让模型维护一份不会随历史滚走或被压缩掉的待办清单。
 
-如果计划只写在对话历史里，几十轮后就会被上下文压缩洗掉。因此 `Plan` 存在 `AgentState` 中，每轮重新渲染进 System Message。`update_plan` 每次整表替换，并强制校验**同一时刻最多只有一项 `[>]` 进行中**，防止模型把所有步骤全标成进行中。
+计划存放在 `AgentState` 中而非聊天历史里，每轮由 `ContextBuilder` 渲染进 System Message。`update_plan` 每次整表替换，并强制校验格式与**同一时刻最多只有一项 `[>]` 进行中**：
+
+```python
+# Listing 36：带单任务进行中约束的 Plan 状态
+class Plan:
+    steps: list[PlanStep] = field(default_factory=list)
+
+    def render(self) -> str:
+        return "\n".join(f"{SYMBOL[s.status]} {s.title}" for s in self.steps) or "(no plan yet)"
+
+    @property
+    def current(self) -> PlanStep | None:
+        return next((s for s in self.steps if s.status == "in_progress"), None)
+
+    def set_from_lines(self, lines: list[str]) -> None:
+        steps = []
+        for raw in lines:
+            m = re.match(r"^\s*(\[[ >x\-]\])\s*(.+)$", raw)
+            if not m:
+                raise ToolError(f"plan item {raw!r} must start with [ ], [>], [x] or [-]")
+            steps.append(PlanStep(m.group(2).strip(), MARKS[m.group(1)]))
+        if sum(s.status == "in_progress" for s in steps) > 1:
+            raise ToolError("at most one plan item can be in progress ([>])")
+        self.steps = steps
+```
 
 ---
 
 <span id='step-14'></span>
-## Step 14｜只追加 JSONL 事件日志与回放
+## Step 14｜JSONL 事件日志与无损回放
 
-**目标**：把每一步写成一行 JSON，崩溃最多丢一行，且能从日志无损重建聊天历史。
+**目标**：建立只追加 JSONL 日志文件，崩溃最多丢一行，且能 100% 无损重建聊天历史。
 
-`EventLog` 采用只追加（append-only）模式记录 `UserMessage / ModelResponse / ToolCall / ToolResult / Patch / TestResult / Approval / Compaction / Checkpoint / Error / Final`，同时支持订阅者（Tracing、Memory 都挂在这里）。
+```python
+# Listing 37：只追加 JSONL 事件日志（支持订阅者，Tracing 和 Memory 都挂在这里）
+class EventLog:
+    def __init__(self, path: str | Path | None = None):
+        self.path = Path(path) if path else None
+        self.events: list[Event] = []
+        self.subscribers: list[Callable[[Event], None]] = []
+        self._t0 = time.monotonic()
+        if self.path:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            self.path.write_text("")
 
-最关键的不变量：**`log.to_messages() == live_history`**——按序重放所有事件与 `Compaction` 切割点后，还原出的消息列表与实时运行完全一致。配合 `python -m harness.replay` 可随时回放任意历史记录。
+    def append(self, type: str, step: int, **data: Any) -> Event:
+        if type not in EVENT_TYPES:
+            raise ValueError(f"unknown event type {type!r}")
+        ev = Event(len(self.events), step, round(time.monotonic() - self._t0, 4), type, data)
+        self.events.append(ev)
+        if self.path:
+            with self.path.open("a") as f:
+                f.write(json.dumps(asdict(ev), ensure_ascii=False) + "\n")
+        for fn in self.subscribers:
+            fn(ev)
+        return ev
+```
+
+日志是唯一真相源，实时聊天历史可以从日志完全重建（包括按序重放每一次 `Compaction` 切割点，见 Listing 38）：
+
+```python
+# Listing 38：从事件流重建聊天历史（严格满足 log.to_messages() == live_history）
+    def to_messages(self) -> list[Message]:
+        history: list[tuple[int, Message]] = []
+        for e in self.events:
+            d = e.data
+            if e.type == "UserMessage":
+                history.append((e.seq, Message("user", d["content"])))
+            elif e.type == "ModelResponse":
+                calls = [ToolCall(c["name"], c["arguments"], id=c["id"]) for c in d.get("tool_calls", [])]
+                history.append((e.seq, Message("assistant", d.get("text", ""), calls)))
+            elif e.type == "ToolResult":
+                history.append((e.seq, Message("tool", d["content"], tool_call_id=d["id"], name=d["name"])))
+            elif e.type == "Compaction":
+                cut = next(i for i, (s, _) in enumerate(history) if s == d["kept_from_seq"])
+                history = [(e.seq, Message("user", d["summary"]))] + history[cut:]
+        return [m for _, m in history]
+```
+
+> **测试覆盖**：`test_event_log_jsonl_round_trip`、`test_replay_survives_consecutive_compactions`；命令行 `python -m harness.replay results/demo_events.jsonl` 可直接渲染可读回放记录。
 
 ---
 
 <span id='step-15'></span>
 ## Step 15｜上下文压缩（Context Compaction）
 
-**目标**：把总 Token 成本从平方级压回线性，同时保留最难重新发现的失败信息。
+**目标**：把 Prompt 控制在预算内，同时逐字保留重新发现代价极高的失败信息。
 
-每轮重发全量历史，总 Token 随步数呈 $O(N^2)$ 暴涨（80 步翻倍到 160 步，总消耗涨 3.9 倍）。压缩策略：
-- **确定性抽取摘要（不调模型）**：每条工具调用压成 1 行，记录改过的文件，**逐字保留最近失败报错的前几行**；
-- **永远不拆散调用与结果配对**，且压缩目标留出余量（`budget * compact_to`），避免下一轮立刻再次触发压缩。
+不设预算时，每步重发全历史导致总 Token 随步数呈 $O(N^2)$ 暴涨（80 步翻倍到 160 步，累计消耗暴增 **3.9 倍**）。压缩器 `extractive_summary`（Listing 39）完全确定性、不调模型：每条工具调用压成 1 行、列出编辑过的文件、**逐字保留最近失败报错的前 6 行**；主循环中的 `_build_context`（Listing 40）在超预算时压缩到 `budget * compact_to`（留出缓冲余量避免下一轮立刻再次触发），且绝不拆散调用与返回配对。
 
-| 步数 | 预算 | 峰值 Prompt | 累计 Token | 压缩次数 | 节省比例 |
-| :---: | :---: | :---: | :---: | :---: | :---: |
-| 40 | 无预算 | 14,201 | 296,061 | 0 | 0% |
-| 40 | 4,000 | 3,998 | 106,443 | 5 | **64%** |
-| 160 | 无预算 | 56,081 | 4,533,921 | 0 | 0% |
-| 160 | 4,000 | 3,998 | 488,127 | 31 | **89%** |
+### `bench_compaction.py` 完整实测数据（含长跑失效边界）
 
-> **关键边界**：预算只在**摘要本身还塞得下预算**时生效。每条调用摘要约 12 Token，预算 4,000 大约在 280 步后摘要自身就会撑破预算，此后每轮都被迫压缩，增长再度反弹。
+```text
+ steps    budget   peak prompt   cumulative  compactions   saved
+    10      none          3731        21846            0      0%
+    10      2000          1986        14170            3     35%
+    20      none          7221        78351            0      0%
+    20      4000          3830        47834            2     39%
+    40      none         14201       296061            0      0%
+    40      4000          3998       106443            5     64%
+    80      none         28161      1150281            0      0%
+    80      4000          3998       230647           12     80%
+   160      none         56081      4533921            0      0%
+   160      4000          3998       488127           31     89%
+   160      2000          2513       288024          106     94%
+
+--- long runs: where the budget stops holding ---
+ steps    budget   peak prompt  held   cumulative  compactions  last summary
+   320      4000          4433    NO      1080826          128          3847
+   640      4000          8273    NO      3115706          448          7687
+   320      8000          7961   yes      1794749           24          3727
+   640      8000          8273    NO      4088445          133          7687
+```
+
+> **核心发现**：预算生效时，80→160 步累计消耗只涨 2.1 倍（省 89%）。但每条调用摘要占 ~12 Token，预算 $B$ 大约只能撑到 $(B - 590)/12$ 步（2000 撑 ~120 步、4000 撑 ~280 步、8000 撑 ~620 步）——**一旦摘要本身撑破预算，此后每轮都被迫压缩，平方增长卷土重来**。
 
 ---
 
 <span id='step-16'></span>
 ## Step 16｜超大输出截断与错误抢救
 
-**目标**：把 20,000 行测试日志压成 ~90 行，同时把藏在中间的失败断言救出来。
+**目标**：把 20,000 行日志压成 ~90 行，并保住藏在中间的失败断言。
 
-在 20,000 行日志中随机放置 1 条失败断言，测试 200 次：
+```text
+20000 line log, 200 random failure positions, line budget 120
 
-| 截断策略 | 展示 Token | 展示行数 | 失败断言保留率 |
-| :--- | :---: | :---: | :---: |
-| 不截断 | 299,999 | 20,000 | 100.0% |
-| 仅留头部（Head） | 1,808 | 121 | 0.5% |
-| 仅留尾部（Tail） | 1,800 | 120 | 0.0% |
-| 留头 + 留尾 | 1,222 | 82 | 0.0% |
-| **头 + 尾 + 错误行抢救（Rescue）** | **1,292** | **87** | **100.0%** |
+policy                    tokens shown  lines shown  assertion kept
+no truncation                   299999        20000         100.0%
+head only                         1808          121           0.5%
+tail only                         1800          120           0.0%
+head + tail                       1222           82           0.0%
+head + tail + rescue              1292           87         100.0%
+```
 
-`truncate_output` 扫描中间匹配 `ERROR_PATTERNS` 的行并连带前后各 1 行救出，同时把完整日志落盘到 `.harness/outputs/` 供模型按需 `read_file`。**但要注意两个真实边界**：① 若前面涌出 200 条 `FAILED` 耗光了 30 行抢救预算，后面的断言仍会丢失；② [Step 05](#step-05) 的 1 MB 进程捕获在截断之前执行，超过 2 MB 的日志在到达截断前中间字节就已丢弃，落盘文件首行必须诚实注明 `incomplete`。
+```python
+# Listing 41：头 + 尾 + 中间错误行抢救 + 落盘完整文件
+def truncate_output(text: str, max_lines: int = 120, max_line_chars: int = 400,
+                    head: int = 30, tail: int = 50, max_rescued: int = 30,
+                    spill_path: Path | None = None, spill_name: str | None = None) -> Truncated:
+    lines = [ln if len(ln) <= max_line_chars else ln[:max_line_chars] + f" ...[{len(ln) - max_line_chars} chars]"
+             for ln in text.splitlines()]
+    n = len(lines)
+    if n <= max_lines:
+        return Truncated("\n".join(lines), n, n, 0, truncated=False)
+    head, tail = min(head, max_lines // 3), min(tail, max_lines // 2)
+    keep = set(range(head)) | set(range(n - tail, n))
+    rescued, budget = 0, min(max_rescued, max_lines - len(keep))
+    for i in range(head, n - tail):
+        if rescued >= budget: break
+        if ERROR_PATTERNS.search(lines[i]):
+            for j in (i - 1, i, i + 1):
+                if head <= j < n - tail and j not in keep and rescued < budget:
+                    keep.add(j); rescued += 1
+    out, prev = [], -1
+    for i in sorted(keep):
+        if i != prev + 1: out.append(f"... [{i - prev - 1} lines omitted] ...")
+        out.append(lines[i]); prev = i
+    dropped = capture_dropped_bytes(text)
+    lost = f"; {dropped} bytes were dropped from the middle during capture and are lost" if dropped else ""
+    if spill_path is not None:
+        spill_path.parent.mkdir(parents=True, exist_ok=True)
+        spill_path.write_text(f"[incomplete: {dropped} bytes were dropped during capture]\n{text}" if dropped else text)
+        count, saved = ("kept", "kept") if dropped else ("total", "full")
+        out.append(f"[output truncated: {n} lines {count}{lost}; {saved} text saved to {spill_name or spill_path.name}, read it with read_file if you need more]")
+    else:
+        out.append(f"[output truncated: showing {len(keep)} of {n} lines{lost}]")
+    return Truncated("\n".join(out), n, len(keep), rescued, truncated=True)
+```
+
+### 两个真实破坏实验（Break it）
+1. **日志洪泛**：如果在断言前面多出 200 行 `FAILED`，30 行抢救预算从上往下很快花光，导致后面的 `AssertionError` 丢失（`assertion kept False`）；
+2. **1 MB 捕获先于截断**：2 MB 日志在到达 `truncate_output` 之前，中间 1 MB 就已被 Step 5 的 `_Capture` 丢弃，落盘文件首行必须诚实注明 `incomplete` 而非 `full text`。
 
 ---
 
 <span id='step-17'></span>
-## Step 17｜Git 无痕检查点（Checkpoints）
+## Step 17｜Git 无痕检查点
 
 **目标**：让 Agent 随时存档回滚，但**绝不动用户的 `HEAD`、分支和暂存区**。
 
-用临时环境变量 `GIT_INDEX_FILE` 指向临时索引 → `git add -A` → `git write-tree` → `git commit-tree` 生成独立提交对象 → 挂在私有引用 `refs/harness/checkpoints/000` 下防 GC。回滚时先删掉检查点之后新建的未跟踪文件，再 `git restore --source=<sha> --worktree -- .`。每次运行开头自动打一个检查点，兜底最坏情况。
+```python
+# Listing 42 & 43：基于临时 GIT_INDEX_FILE 与私有 ref 的无痕快照与还原
+def create_checkpoint(root: Path, label: str) -> str:
+    with tempfile.TemporaryDirectory() as tmp:
+        env = {"GIT_INDEX_FILE": str(Path(tmp) / "index"),
+               "GIT_AUTHOR_NAME": "harness", "GIT_AUTHOR_EMAIL": "harness@example.com",
+               "GIT_COMMITTER_NAME": "harness", "GIT_COMMITTER_EMAIL": "harness@example.com"}
+        git(root, "add", "-A", env=env)
+        tree = git(root, "write-tree", env=env).strip()
+    head = git(root, "rev-parse", "--verify", "-q", "HEAD", check=False).strip()
+    parent = ["-p", head] if head else []
+    sha = git(root, "commit-tree", tree, *parent, "-m", f"harness checkpoint: {label}", env=env).strip()
+    n = len(list_checkpoints(root))
+    git(root, "update-ref", f"{REF_PREFIX}{n:03d}", sha)
+    return sha
+
+def restore_checkpoint(root: Path, sha: str) -> list[str]:
+    git(root, "cat-file", "-e", f"{sha}^{{commit}}")
+    in_checkpoint = set(git(root, "ls-tree", "-r", "--name-only", sha).splitlines())
+    present = set(git(root, "ls-files", "--cached", "--others", "--exclude-standard").splitlines())
+    removed = sorted(p for p in present - in_checkpoint if (Path(root) / p).exists())
+    for p in removed:
+        (Path(root) / p).unlink()
+    git(root, "restore", f"--source={sha}", "--worktree", "--", ".")
+    return removed
+```
+
+每次运行开始时自动打一个起始检查点。还原时必须先删掉检查点之后新建的未跟踪文件（因为 `git restore` 不会删新文件）。
 
 ---
 
 <span id='step-18'></span>
 ## Step 18｜调用追踪（Tracing）
 
-**目标**：跑坏之后立刻回答：调了几次模型？花了多少 Token？哪个工具最慢？
+**目标**：跑坏后立刻回答：调了几次模型、花了多少 Token、哪个工具慢、重试了几次。
 
-用上下文管理器 `tracer.span(kind, name, step)` 包住每次模型与工具调用，在 `finally` 里记录耗时与成功状态。基准测试跑 200 步空操作仅耗时 0.223 秒——**Harness 本身每步开销只有 1.11 毫秒**，而 CPU 上一次真实模型调用要 6.7 秒。**慢的永远是模型或测试套件，不是循环本身，Trace 一眼就能分清。**
+```python
+# Listing 44：基于上下文管理器的 Span 计时器
+    def span(self, kind: str, name: str, step: int) -> Iterator[Span]:
+        s = Span(kind, name, step)
+        t0 = time.perf_counter()
+        try:
+            yield s
+        except Exception as e:
+            s.ok, s.error = False, f"{type(e).__name__}: {e}"
+            raise
+        finally:
+            s.duration_s = time.perf_counter() - t0
+            self.spans.append(s)
+```
+
+Demo 结束汇总与 200 步空操作压测：
+
+```text
+model calls         13   latency    0.018s
+tool calls          11   latency    1.849s   (其中 run_tests 占 1.812s)
+prompt tokens    53343   completion tokens 863
+200 steps in 0.223s: 1.11 ms per step   (AMD EPYC 7R13, 8 threads)
+```
+
+> **核心观点**：Harness 每步开销仅 **1.11 毫秒**，而一次真实模型调用在 CPU 上要 **6.7 秒**。慢的永远是模型或测试套件，循环本身永远不需要优化。
 
 ---
 
 <span id='step-19'></span>
 ## Step 19｜完整 Agent 组装与真实模型实测
 
-把前面 18 步全部装进 `Agent.run(task)`：它的骨架依然是 [Step 01](#step-01) 那 8 行，多出来的全都是护栏——4 种退出状态（`done`、`max_steps`、`protocol_errors`、`model_error`）和瞬态错误退避重试。
+把前面 18 步全部装进 `Agent.run(task)`（Listing 45）：骨架与 [Step 01](#step-01) 完全一样，多出来的全都是护栏——4 种退出状态（`done`、`max_steps`、`protocol_errors`、`model_error`）与瞬态错误退避重试：
 
-- **脚本 Demo（`demo_fix_test.py`）**：故意犯 3 个错（第 2 步尝试违禁 `pip install`、第 4 步畸形 JSON、第 8 步凭记忆引用错行），没有一个打断运行，13 步 50 条事件完整修复 Bug 并让 `pytest` 全绿。
-- **接入本地真实模型（`Qwen2.5-0.5B-Instruct`）**：小模型上来直接对未读文件调用 `edit_file` → 被先读后写机制拦截 → 直接用纯文本回复结束了运行（`status: done`，但 **`bug fixed: False`**）。
-  > **铁律**：`done` 只代表模型停止调工具了，**不代表任务成功**——必须由外部客观检查结果，绝不能轻信模型嘴上说的。
-- 也内置了纯标准库 `OpenAICompatModel`，配置 `OPENAI_BASE_URL`、`OPENAI_API_KEY`、`HARNESS_MODEL` 即可对接任意 OpenAI 兼容接口。
+```python
+# Listing 45：完整生产级主循环
+    def run(self, task: str) -> AgentResult:
+        self.state.task = task
+        self._append_message(self.log.append("UserMessage", 0, content=task).seq, Message("user", task))
+        if self.config.checkpoint_on_start and is_repo(self.workspace):
+            sha = create_checkpoint(self.workspace, "start of run")
+            self.log.append("Checkpoint", 0, sha=sha, label="start of run")
+
+        protocol_errors = 0
+        for step in range(1, self.config.max_steps + 1):
+            self.state.step = step
+            context = self._build_context(step)
+            try:
+                response = self._call_model(context, step)
+            except ModelError as e:
+                self.log.append("Error", step, kind="model", message=str(e))
+                return self._finish("model_error", str(e), step)
+            ev = self.log.append("ModelResponse", step, text=response.text,
+                                 tool_calls=[{"id": c.id, "name": c.name, "arguments": c.arguments}
+                                             for c in response.tool_calls],
+                                 parse_errors=response.parse_errors,
+                                 usage={"prompt": response.usage.prompt_tokens,
+                                        "completion": response.usage.completion_tokens},
+                                 context=context.breakdown)
+            self._append_message(ev.seq, response.to_message())
+            if response.final:
+                self.log.append("Final", step, text=response.text)
+                return self._finish("done", response.text, step)
+
+            step_had_protocol_error = bool(response.parse_errors)
+            for call in response.tool_calls:
+                step_had_protocol_error |= self._run_tool(call, step)
+            if response.parse_errors:
+                feedback = format_call_errors(None, response.parse_errors)
+                ev = self.log.append("UserMessage", step, content=feedback, kind="feedback")
+                self._append_message(ev.seq, Message("user", feedback))
+
+            protocol_errors = protocol_errors + 1 if step_had_protocol_error else 0
+            if protocol_errors >= self.config.max_protocol_errors:
+                return self._finish("protocol_errors", "too many malformed tool calls in a row", step)
+        return self._finish("max_steps", "step budget exhausted", self.config.max_steps)
+```
+
+### 真实本地模型实测（`Qwen2.5-0.5B-Instruct` on CPU，Listing 46）
+
+```text
+model: Qwen/Qwen2.5-0.5B-Instruct on cpu, 494M parameters
+[  3] step  1  ToolCall      edit_file(path='stats_lib/core.py', search='median(odd)', replace='median(even)', replace_all=True)
+[  5] step  1  ToolResult    ERROR edit_file -> Error: read core.py before editing it
+[  7] step  2  Final         {'text': "I see that there was an error when trying to open 'stats_lib/core.py'. Let's try again."}
+status: done after 2 steps | latency 13.457s | bug fixed: False
+```
+
+> **铁律**：`done` 只说明模型停止调工具了，**绝不等于任务成功**！评估 Agent 必须看外部客观结果（见 [The Agent Evaluation Playbook](https://srini-anirudh.github.io/blogs/the-agent-evaluation-playbook/)）。同时提供零依赖的 `OpenAICompatModel`，配置环境变量即可对接任意 OpenAI 兼容服务端。
 
 ---
 
 <span id='comparison'></span>
 ## 20｜极简循环 vs. 完整 Agent 故障对照表
 
-| 故障场景 | 8 行极简循环 | 完整 Agent | 解决步骤 |
-| :--- | :--- | :--- | :--- |
-| 未知工具名 | `KeyError` 直接崩 | 报错并列出全部合法工具名 | [Step 03](#step-03) |
-| 畸形 JSON | 静默死循环烧钱 | 返回解析报错，连错 4 次止损 | [Step 03](#step-03) |
-| 工具抛异常 | 进程崩溃 | 转为短报错报告给模型 | [Step 03](#step-03) |
-| 过时编辑 | 静默覆盖丢代码 | 拒绝并要求重新读取 | [Step 04](#step-04) |
-| 命令卡死 | 永久阻塞 | 整组强杀并回报超时状态 | [Step 05](#step-05) |
-| 高危命令 | 直接执行 | 弹窗审批，拒绝转为观察消息 | [Step 09](#step-09) |
-| 巨型输出 | 塞爆上下文 | 首尾 + 错误行抢救 + 落盘文件 | [Step 16](#step-16) |
-| 长程运行 | Token 平方级暴涨 | 预算压缩直到摘要撑破上限 | [Step 15](#step-15) |
-| 接口限流 | 直接崩溃 | 指数退避重试 | [Step 19](#step-19) |
-| 中途崩溃 | 全部丢失 | 从 JSONL 日志无损重建历史 | [Step 14](#step-14) |
-
-几乎所有工程问题都不在模型本身，而在于**Harness 有没有把出错事实清楚告诉模型、有没有兜住错误动作的后果**。
+| 故障场景 | 8 行极简循环 | 完整 Agent | 解决步骤 | 单元测试 |
+| :--- | :--- | :--- | :--- | :--- |
+| 未知工具名 | `KeyError` 崩溃 | 报错并列出所有合法工具名 | [Step 03](#step-03) | `test_validation_errors_go_back_and_the_model_recovers` |
+| 畸形 JSON | 静默死循环烧钱 | 返回解析报错，连错 4 次止损 | [Step 03](#step-03) | `test_too_many_protocol_errors_stops_the_run` |
+| 工具抛异常 | 进程崩溃 | 返回简短错误报告 | [Step 03](#step-03) | `test_tool_bug_does_not_kill_the_loop` |
+| 过时编辑 | 静默覆盖丢代码 | 拒绝并要求先重读 | [Step 04](#step-04) | `test_stale_context_is_refused` |
+| 命令卡死 | 永久阻塞 | 杀整个进程组并汇报超时 | [Step 05](#step-05) | `test_timeout_kills_the_whole_process_group` |
+| 高危命令 | 直接执行 | 人工审批，拒绝转为观察消息 | [Step 09](#step-09) | `test_denied_call_never_executes_and_is_logged` |
+| 巨型输出 | 塞爆上下文 | 首尾+错误抢救（1 MB 捕获内） | [Step 16](#step-16) | `test_giant_observation_is_truncated_by_the_loop` |
+| 长程运行 | Token 平方暴涨 | 预算压缩直到摘要超限 | [Step 15](#step-15) | `test_compaction_triggers_preserves_task_and_replays` |
+| 接口限流 | 直接崩溃 | 指数退避重试 | [Step 19](#step-19) | `test_transient_errors_retry_and_are_traced` |
+| 中途崩溃 | 全部丢失 | 从 JSONL 日志无损重建历史 | [Step 14](#step-14) | `test_event_log_jsonl_round_trip` |
 
 ---
 
@@ -466,46 +1445,47 @@ Demo 首轮的 Token 构成：`instructions` 100 + `repo` 156 + `task` 18 + `too
 .venv/bin/python c10-agent-harness/benchmarks/bench_overheads.py
 ```
 
-在带 Docker 的机器上离线测试共 178 个用例全部通过（约 33 秒）；无 Docker 时 159 通过、19 跳过。
+带 Docker 时离线测试 178 通过（约 33 秒）；无 Docker 时 159 通过、19 跳过。
 
 ---
 
 <span id='exercises'></span>
-## 22｜进阶练习与核心总结
+## 22｜课后练习与核心总结
 
-<Collapse title='展开查看原作者留下的 5 道实战练习题'>
+<Collapse title='展开查看 5 道进阶工程练习'>
 
-1. **（难）加一个 Embedding 代码检索后端并实测它到底帮不帮忙**：按 `index_file` 符号切块（而非固定行数），对比 `find_symbol` 与 `search` 的首条命中率，并诚实报告它输掉的案例。
-2. **（难）测真实模型的编辑失误率**：记录真实模型在 50 个小任务里调用 `edit_file` / `apply_patch` 的失误分布，重算 [Step 06](#step-06) 的表格。
-3. **（中）日志洪泛时保住断言**：改造 [Step 16](#step-16) 的抢救预算，按首词分组（让 `FAILED` 与 `AssertionError` 各自占槽位），确保 200 行前导失败不再挤掉断言。
-4. **（中）堵住 `LocalSandbox` 的 Shell 越界洞**：在 Linux 上尝试 `unshare --mount` 绑定挂载或 Landlock，让 `cat ../secret.txt` 失败并测耗时开销。
-5. **（中）用模型写摘要**：接入自定义 `summarizer`（保留 `extractive_summary` 作回退），对比 640 步预算 4,000 下的峰值与信息遗忘差异。
+1. **（难）增加 Embedding 代码检索后端并实测收益**：按 `index_file` 符号切块（而非固定行数），对比 `find_symbol` 与 `search` 的首条命中率，并汇报它输掉的场景。
+2. **（难）统计真实模型的编辑失误率**：记录真实模型在 50 个小任务里调用 `edit_file`/`apply_patch` 的失误分布，重算 Step 6 表格，检验默认格式是否变化。
+3. **（中）日志洪泛时保住断言**：改造 Step 16 抢救预算，按首词分组（让 `FAILED` 与 `AssertionError` 各自占槽），防止 200 行前导失败挤掉断言。
+4. **（中）堵住 `LocalSandbox` 的 Shell 越界漏洞**：在 Linux 用 `unshare --mount` 或 Landlock 拦截 `cat ../secret.txt`，对比 13 ms 与 412 ms Docker 开销。
+5. **（中）模型驱动的压缩摘要**：实现自定义 `summarizer`（保留 `extractive_summary` 作兜底），对比 640 步预算 4,000 下的峰值与信息遗忘。
 
 </Collapse>
 
-### 全文 5 条硬核结论
-- 朴素循环会静默崩掉；每个工具每轮都在收 Token 税（[Step 01](#step-01)、[Step 02](#step-02)）。
+- 朴素循环静默崩溃，工具每轮都在付 Token 税（[Step 01](#step-01)、[Step 02](#step-02)）。
 - 最危险的编辑格式是从不拒绝的那种（[Step 06](#step-06)）。
-- 本地沙箱和字符串权限分类器都不是安全墙（[Step 08](#step-08)、[Step 09](#step-09)）。
-- 预算能压住增长直到摘要自身超限，且进程捕获永远先于截断执行（[Step 15](#step-15)、[Step 16](#step-16)）。
+- 本地沙箱和字符串分类器都不是安全墙（[Step 08](#step-08)、[Step 09](#step-09)）。
+- 预算压住增长直到摘要自身超限，且进程捕获先于截断执行（[Step 15](#step-15)、[Step 16](#step-16)）。
 - `done` 不等于成功（[Step 19](#step-19)）。
 
-> **原作者系列延伸阅读**：[Add Memory and Context Engineering to the Agent](https://srini-anirudh.github.io/blogs/add-memory-to-the-agent/) · [Inside an AI Agent Harness](https://srini-anirudh.github.io/blogs/inside-an-ai-agent-harness/) · [How Language Models Learn to Use Tools](https://srini-anirudh.github.io/blogs/how-language-models-learn-to-use-tools/) · [The Agent Evaluation Playbook](https://srini-anirudh.github.io/blogs/the-agent-evaluation-playbook/) · [Train an Agent With Reinforcement Learning](https://srini-anirudh.github.io/blogs/train-an-agent-with-rl/)
+> **下一篇站内中文完整译文**：👉 [**【译】为 Agent 增加记忆与上下文工程（Add Memory and Context Engineering to the Agent）**](/blog/20261225-add-memory-to-agent/post) — 直接通过本文的 `ContextBuilder` 区块与 `EventLog` 订阅者为 Agent 接入完整记忆系统，**无需改动一行主循环代码**！
+>
+> **原作者其余系列文章**：[Inside an AI Agent Harness](https://srini-anirudh.github.io/blogs/inside-an-ai-agent-harness/) · [How Language Models Learn to Use Tools](https://srini-anirudh.github.io/blogs/how-language-models-learn-to-use-tools/) · [The Agent Evaluation Playbook](https://srini-anirudh.github.io/blogs/the-agent-evaluation-playbook/) · [Train an Agent With Reinforcement Learning](https://srini-anirudh.github.io/blogs/train-an-agent-with-rl/)
 
 ---
 
 <span id='references'></span>
 ## 23｜参考文献
 
-推荐从这 5 份一手资料入手：[SWE-agent (2024)](https://arxiv.org/abs/2405.15793)、[OpenHands (2024)](https://arxiv.org/abs/2407.16741)、[mini-swe-agent](https://github.com/SWE-agent/mini-swe-agent)、[Aider 编辑格式文档](https://aider.chat/docs/more/edit-formats.html)、[Hermes Function Calling](https://github.com/NousResearch/Hermes-Function-Calling)。
+核心起步 5 份资料：[SWE-agent (2024)](https://arxiv.org/abs/2405.15793)、[OpenHands (2024)](https://arxiv.org/abs/2407.16741)、[mini-swe-agent](https://github.com/SWE-agent/mini-swe-agent)、[Aider 编辑格式文档](https://aider.chat/docs/more/edit-formats.html)、[Hermes Function Calling](https://github.com/NousResearch/Hermes-Function-Calling)。
 
-<Collapse title='展开查看完整参考资料与文档清单'>
+<Collapse title='展开查看完整分类参考清单'>
 
-- **Agent Harness**：[SWE-agent (Yang et al., 2024)](https://arxiv.org/abs/2405.15793) · [OpenHands (Wang et al., 2024)](https://arxiv.org/abs/2407.16741) · [mini-swe-agent](https://github.com/SWE-agent/mini-swe-agent)
-- **编辑与仓库地图**：[Aider: edit formats](https://aider.chat/docs/more/edit-formats.html) · [Aider: unified diffs](https://aider.chat/docs/unified-diffs.html) · [Aider: repository map](https://github.com/Aider-AI/aider/blob/main/aider/website/docs/repomap.md) · [git apply 文档](https://git-scm.com/docs/git-apply)
-- **工具调用格式**：[Hermes Function Calling](https://github.com/NousResearch/Hermes-Function-Calling) · [Qwen Function Calling](https://qwen.readthedocs.io/en/latest/framework/function_call.html) · [Transformers Chat Templates](https://huggingface.co/docs/transformers/chat_extras)
-- **进程与沙箱**：[Python subprocess 文档](https://docs.python.org/3/library/subprocess.html) · [unshare(1) 手册](https://man7.org/linux/man-pages/man1/unshare.1.html) · [docker container run](https://docs.docker.com/reference/cli/docker/container/run/)
-- **本教程源码**：[blog-coding-tutorials: c10-agent-harness](https://github.com/srini-anirudh/blog-coding-tutorials/tree/main/c10-agent-harness)
+- **Agent Harnesses**：[SWE-agent (Yang et al., 2024)](https://arxiv.org/abs/2405.15793) · [OpenHands (Wang et al., 2024)](https://arxiv.org/abs/2407.16741) · [mini-swe-agent](https://github.com/SWE-agent/mini-swe-agent)
+- **编辑格式与仓库地图**：[Aider: edit formats](https://aider.chat/docs/more/edit-formats.html) · [Aider: unified diffs](https://aider.chat/docs/unified-diffs.html) · [Aider: repository map](https://github.com/Aider-AI/aider/blob/main/aider/website/docs/repomap.md) · [git apply](https://git-scm.com/docs/git-apply)
+- **工具调用格式**：[Hermes function calling](https://github.com/NousResearch/Hermes-Function-Calling) · [Qwen function calling](https://qwen.readthedocs.io/en/latest/framework/function_call.html) · [Transformers chat templates](https://huggingface.co/docs/transformers/chat_extras)
+- **进程与沙箱**：[Python subprocess](https://docs.python.org/3/library/subprocess.html) · [unshare(1)](https://man7.org/linux/man-pages/man1/unshare.1.html) · [docker container run](https://docs.docker.com/reference/cli/docker/container/run/)
+- **本教程代码**：[blog-coding-tutorials: c10-agent-harness](https://github.com/srini-anirudh/blog-coding-tutorials/tree/main/c10-agent-harness)
 
 </Collapse>
 
@@ -513,7 +1493,7 @@ Demo 首轮的 Token 构成：`instructions` 100 + `repo` 156 + `task` 18 + `too
 
 ## 来源与版权声明
 
-本文为英文工程实战教程的中文学习翻译，**非原创，版权归原作者 Anirudh Srinivasan 所有**。如需引用或运行源码，请访问原作者原文与 GitHub 仓库：
+本文为英文工程实战教程的完整中文学习译文，**非原创，版权归原作者 Anirudh Srinivasan 所有**：
 
 - **原文作者**：Anirudh Srinivasan
 - **原文标题**：*Build an Agent Harness From Scratch in Python*

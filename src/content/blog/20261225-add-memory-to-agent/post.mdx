@@ -1,0 +1,379 @@
+---
+title: '【译】为 Agent 增加记忆与上下文工程（完整版）'
+description: '完整翻译 Anirudh Srinivasan 实战教程《Add Memory and Context Engineering to the Agent》：从零构建工作/情景/语义/程序四层记忆、写入门控、混合检索、背包预算器、压缩策略与因果消融评测。'
+publishDate: 2026-12-25
+tocDepth: 2
+tags:
+  - agent
+  - memory
+  - 上下文工程
+  - python
+  - 译文
+draft: false
+comment: true
+---
+
+import { Collapse } from 'astro-pure/user'
+import TldrCard from '@/components/blog/TldrCard.astro'
+
+<TldrCard label='翻译与版权声明'>
+  - **原文标题**：*Add Memory and Context Engineering to the Agent* · **原作者**：Anirudh Srinivasan
+  - **原文地址**：[srini-anirudh.github.io/blogs/add-memory-to-the-agent](https://srini-anirudh.github.io/blogs/add-memory-to-the-agent/)
+  - **配套源码**：[blog-coding-tutorials/c11-agent-memory (GitHub)](https://github.com/srini-anirudh/blog-coding-tutorials/tree/main/c11-agent-memory)
+  - **前篇站内直达**：👉 [【译】用 Python 从零构建一个 Agent Harness（完整版）](/blog/20261225-build-agent-harness-from-scratch/post)
+  - **说明**：本文为个人学习整理的完整中文译文，非原创，版权归原作者所有；完整保留全部核心代码、破坏实验、消融与真实模型实测数据及章节跳转。
+</TldrCard>
+
+前篇 C10 构建的 Agent 在进程结束时会忘掉一切。我们需要补上什么，才能让它用上“昨天学到的东西”？又该如何**因果证明**确实是记忆带来了提升？本教程逐块构建记忆包 `agentmem`，零侵入接入 C10 Harness，并每次只改一个变量做严格评测。
+
+### 目录快速跳转
+
+- [00｜总览与环境准备](#the-plan) · [Step 01｜Token 计数与任务状态](#step-01) · [Step 02｜情景日志（Episode Log）](#step-02) · [Step 03｜事实抽取](#step-03)
+- [Step 04｜更新与取代旧事实](#step-04) · [Step 05｜记忆写入门控（Writer）](#step-05) · [Step 06｜向量化与矩阵索引](#step-06) · [Step 07｜混合检索](#step-07)
+- [Step 08｜程序记忆与经验归纳](#step-08) · [Step 09｜预算下的上下文打包](#step-09) · [Step 10｜四种压缩策略](#step-10) · [Step 11｜零侵入接入 Harness](#step-11)
+- [Step 12｜记忆评测与因果消融](#step-12) · [13｜四种记忆横向对比](#comparison) · [14｜可信基准对拍](#trusted) · [15｜一键复现](#run-everything) · [16｜练习](#exercises) · [17｜参考文献](#references)
+
+---
+
+<span id='the-plan'></span>
+## 00｜总览与环境准备
+
+先看没有记忆时的失败（`scripts/demo_harness.py`）：
+
+```text
+no memory (plain C10 agent)
+  context tokens by section: {'instructions': 100, 'repo': 10, 'task': 22, 'tools': 137, 'history': 11}
+  tool call: {'project': 'atlas', 'region': 'NO-REGION-IN-CONTEXT'}
+with memory (attach_memory, one call)
+  context tokens by section: {'instructions': 100, 'repo': 10, 'memory': 15, 'task': 22, 'tools': 137, 'history': 11}
+  tool call: {'project': 'atlas', 'region': 'us-east-2'}
+episodes written by the hook: ['deploy atlas us-east-2']
+```
+
+只需一行 `attach_memory`，Prompt 中多出一个 15 Token 的 `memory` 区块，Agent 直接部署到了最新迁移的区域 `us-east-2`（而不是旧的 `eu-west-1`），且**完全没有修改 C10 主循环**。
+
+记忆被拆成三个明确阶段：**写入（事件到达时）→ 管理（任务或会话结束时）→ 读取（每次调模型前）**。前置理论见原作者的 [Memory is more than context](https://srini-anirudh.github.io/blogs/memory-is-more-than-context/)。
+
+---
+
+<span id='step-01'></span>
+## Step 01｜Token 计数与工作记忆（TaskState）
+
+**目标**：建立统一的 Token 计量单位，并把“当前正在做什么”从对话历史中抽离出来。
+
+`count_tokens` 采用与 C10 完全一致的正则估算器加 `@lru_cache(maxsize=65536)`（对照真实 SmolLM2 分词器：英文 1.00x、Python 1.02x、构建日志 1.28x——会低估日志约 22%，因此务必在硬上限下留出余量）。
+
+**工作记忆（`TaskState`）** 记录当前目标、步骤、待解答问题与约束。模型每次只提交小增量（delta）而非整段重写，防止畸形更新毁掉未提及字段；并且它活在对话历史之外，因此 [Step 10](#step-10) 压缩丢弃旧轮次时绝不会丢掉目标：
+
+```python
+# Listing 2：以小增量更新的工作记忆对象
+@dataclass
+class TaskState:
+    goal: str
+    current_step: str = ""
+    plan: list[PlanStep] = field(default_factory=list)
+    open_questions: list[str] = field(default_factory=list)
+    constraints: list[str] = field(default_factory=list)
+
+    def apply(self, update: dict[str, Any]) -> None:
+        if "current_step" in update: self.current_step = str(update["current_step"])
+        for text in update.get("add_steps", []): self.plan.append(PlanStep(str(text)))
+        for text in update.get("done", []):
+            for step in self.plan:
+                if step.text == text: step.done = True
+        for q in update.get("ask", []):
+            if q not in self.open_questions: self.open_questions.append(str(q))
+        for q in update.get("answered", []):
+            if q in self.open_questions: self.open_questions.remove(q)
+        for c in update.get("constraints", []):
+            if c not in self.constraints: self.constraints.append(str(c))
+```
+
+---
+
+<span id='step-02'></span>
+## Step 02｜情景日志（Episode Log）
+
+**目标**：低成本、只追加地记录每一次动作五元组 `(s, a, o, r, t)`。
+
+写入情景日志不需要做判断，所以绝不丢信息。关键设计是**把奖励 `reward`（`+1` 成功 / `-1` 失败 / `0` 中性）与动作一起记录**（因为只有行动当下才知道成败），并用**逻辑时间 `t = session + step / 1000`** 替代系统时钟，让衰减打分在任意机器上 100% 可复现。任务结束时，`end_task` 把整条轨迹压成一行可检索摘要（日志只留错误类名）。
+
+---
+
+<span id='step-03'></span>
+## Step 03｜事实抽取（Claim → Fact）
+
+**目标**：把自然语言句子转成以 `(subject, attribute)` 为主键的结构化断言。
+
+区分未评审的 **`Claim`** 与已入库带有效期的 **`Fact`**（含 `valid_from`、`valid_to`、`status`、`superseded_by`、`support`）。提供两套抽取器：
+- **`RuleFactExtractor`**：正则精确抽取，用于让基准评测零随机误差；遇到不确定措辞（`I think` / `might`）把置信度从 `0.9` 降到 `0.4`，遇到 `"just for today"` 把作用域设为 `session`。
+- **`LLMFactExtractor`**：请 LLM 输出 JSON，但**对每个字段做严格类型与范围校验**——畸形输出宁可丢弃一条记忆，绝不污染存储。
+
+---
+
+<span id='step-04'></span>
+## Step 04｜更新与取代旧事实（有效期区间）
+
+**目标**：每条 Claim 精确触发 `ADD / UPDATE / SUPERSEDE / DELETE / NOOP` 五种操作之一；旧值停止被检索，但不从历史中擦除。
+
+```python
+# Listing 8：分离 decide 与 apply，使写入门控可预判是否修改已有事实
+    def decide(self, claim: Claim) -> Op:
+        cur = self.current(claim.subject, claim.attribute)
+        if claim.kind == "delete": return Op.NOOP if cur is None else Op.DELETE
+        if cur is None: return Op.ADD
+        if _same(cur.value, claim.value or ""): return Op.UPDATE
+        if claim.confidence + self.override_margin < cur.confidence:
+            return Op.NOOP  # 弱猜测（0.4）无法推翻已确认事实（0.9）
+        return Op.SUPERSEDE
+```
+
+- **同值确认（`UPDATE`）** 用 **Noisy-OR** 合并置信度：$1 - (1-a)(1-b)$（两次 0.9 确认升至 0.99）；
+- **新值取代（`SUPERSEDE`）** 将旧事实标记 `status="superseded"` 并封口 `valid_to = claim.t`（参考 Zep 的时间知识图谱有效期区间），这样检索只看 `active` 事实，同时仍支持 `as_of(subject, attribute, t)` 时间点回溯查询！
+
+### 破坏实验（Break it）：只追加不取代 vs. 去掉置信度边际
+
+```text
+1. append-only memory: the old value keeps its place in the ranking
+   supersede    ['atlas deploy region: us-east-2']
+   append-only  ['atlas deploy region: us-east-2', 'atlas deploy region: eu-west-1']
+2. no confidence margin: a hedge replaces a confirmed fact
+   margin=0.3: current owner = priya
+   margin=1.0: current owner = chen
+```
+
+> **核心观点**：**过时事实比缺失事实更具破坏力。** 在 [Step 12](#step-12) 消融中，只追加存储虽然“什么都没忘”，但更新事实的准确率直接从 `1.00` 暴跌至 `0.66`。
+
+---
+
+<span id='step-05'></span>
+## Step 05｜记忆写入门控（Memory Writer）
+
+**目标**：综合 **新颖度（novelty）、稳定性（stability）、重要性（importance）、置信度（confidence）、作用域（scope）** 五个信号决定 `should_store(event)`。
+
+- **三道硬门控**：① `scope == "session"`（如 `"Just for today..."`）只留工作记忆、永不持久化；② `novelty < min_novelty` 且不修改已有事实（`not edits_memory`）则拒绝重复；③ `confidence < min_confidence`（如弱猜测）直接拒收。
+- **综合加权分**：`0.4 * stability + 0.35 * importance + 0.25 * confidence >= 0.5` 才放行。闲聊（`"Thanks, that helps."`）、普通日志行（`INFO api request...`）、弱猜测与当日临时覆盖各由不同门控精准拦截。
+- **作用域门控的惊人收益**：去掉 Writer 和 Scope 门控后，“仅限今天”的临时覆盖在次日仍被当作真相，次日准确率直接从 **`1.00` 跌到 `0.00`**！
+
+---
+
+<span id='step-06'></span>
+## Step 06｜向量化与矩阵检索索引
+
+**目标**：先用零依赖特征哈希把文本转单位向量，再用单次矩阵乘法实现精确 Top-K 检索。
+
+`HashingEmbedder` 对词与二元组用 **`blake2b`（带符号特征哈希）** 映射到 512 维并 L2 归一化（随机符号让哈希冲突期望相消；**绝不能用 Python 内置 `hash()`**，因为每次进程重启随机加盐会导致跨进程检索彻底失效！）。
+
+`TensorIndex` 把全部向量存成一块连续矩阵 `(C, D)`，已删除槽位用 `-inf` 掩码，一次 `queries @ matrix[:size].T` + `torch.topk` 完成批量检索。与朴素循环对比实测（`D=384, top-10`，AMD EPYC 7R13）：
+
+| 记忆条数 $N$ | 朴素循环（ms） | 矩阵索引（ms） | 加速比 | 矩阵内存（MB） |
+| :---: | :---: | :---: | :---: | :---: |
+| 1,000 | 16.5 | **0.10** | **167×** | 1.5 |
+| 10,000 | 170.4 | **0.91** | **187×** | 15.4 |
+| 100,000 | — | **13.33** | — | 153.6 |
+| 1,000,000 | — | **154.79** | — | 1,536.0 |
+
+在同义改写测试中，预训练语义模型 `all-MiniLM-L6-v2`（384 维）对正确答案的余弦相似度达 **`0.507`**（哈希仅 `0.158`），切换只需一个参数：`AgentMemory(embedder=TransformerEmbedder())`。
+
+---
+
+<span id='step-07'></span>
+## Step 07｜混合检索（Hybrid Retrieval）
+
+**目标**：实现 $S = \alpha S_{\text{semantic}} + \beta S_{\text{recency}} + \gamma S_{\text{importance}}$，看每一项的真实贡献。
+
+把所有活跃记忆的三项得分拼成 `[N, 3]` 张量，再与权重向量 `[alpha, beta, gamma]` 做一次矩阵乘法即得总分（其中时间衰减 $S_{\text{recency}} = 0.5^{\text{age} / \text{half\_life}}$，并支持可选 `mmr_lambda` 多样性重排）。
+
+一个反直觉的实测结果：在本基准上，**纯语义检索（`0.999`）与完整混合检索打成平手，而纯近期检索跌至 `0.686`**——因为 [Step 04](#step-04) 在**写入期**就已经把过时事实取代移出了索引，原本需要靠“近期优先”兜底的脏数据从源头就被清掉了！
+
+---
+
+<span id='step-08'></span>
+## Step 08｜程序记忆与经验归纳（Consolidation）
+
+**目标**：从情景日志中自动发现反复出现的排错恢复路径，提炼为跨项目可复用的模板规则。
+
+`find_recoveries` 在单条轨迹中扫描 `动作失败(reward < 0, 有错误签名) → 若干修复步骤 → 重试同一动作成功` 的区间（跳过中间失败的瞎猜步骤），把项目名抽象为 `{entity}` 占位符。`consolidate` 跨所有轨迹聚合，**要求至少 2 次支持且跨越至少 2 个不同项目**才晋升为 `Procedure`（单项目只是一次怪癖，跨项目才是规律），并用拉普拉斯平滑维护成功率 `(successes + 1) / (successes + failures + 2)`：
+
+```text
+episode t0 (session 5): deploy atlas -> MigrationError; clear_cache -> ok; deploy -> MigrationError; migrate -> ok; deploy -> ok
+episode t1 (session 6): deploy cobalt -> MigrationError; ...; migrate -> ok; deploy -> ok
+episode t2 (session 7): deploy dune -> AuthError; ...; login -> ok; deploy -> ok
+-> 归纳出规则: when `deploy {entity}` fails with MigrationError, run `migrate {entity}` and retry (from 2 episodes over 2 projects)
+-> dune 仅 1 个项目，不晋升为规则
+```
+
+---
+
+<span id='step-09'></span>
+## Step 09｜预算下的上下文打包（背包问题）
+
+**目标**：给定严格预算 $B$，在指令、任务状态、记忆、近期事件与工具观察之间做最优取舍。
+
+上下文打包本质上是一个**背包问题**。`ContextBudgeter.pack` 分三轮按**性价比（`value / cost`）**贪心装填：
+1. **必选区块（`required`）**：指令、任务状态、当前请求必须先入箱，放不下直接抛出 `BudgetError`（响亮失败，绝不静默截断）；
+2. **保底配额（`min_tokens`）**：各区块先拿到保底预算（如 `events` 保底 60 Token，防止被记忆挤空）；
+3. **全局按性价比贪心**：放不下整块且允许压缩时，在剩余空间（≥16 Token）内调用压缩器装入。输出保持固定区块顺序（稳定前缀在前，最大化 Prefix Cache 命中率），1,000 块候选打包仅耗时 **1.67 ms**。
+
+> **两个核心警示**：
+> - **密度贪心的盲点**：在 $B=160$ 时，价值最高（`0.996`）的 35-Token 修复规则反而被丢弃，而价值较低的短事实被保留——因为短块单位 Token 密度更高！关键长块应设独立保底或更高权重。
+> - **暴力截断旧历史（`truncate_left`）比没记忆还糟**：在 $B=256$ 的部署世界里，直接保留最新文本会**最先把系统指令挤出去**，导致 `full_transcript` 成功率暴跌至 **`0.33`**，远低于 `no_memory` 的 **`0.69`**！
+
+---
+
+<span id='step-10'></span>
+## Step 10｜四种压缩策略
+
+**目标**：对比抽取（Extraction）、摘要（Summarisation）、丢弃（Dropping）与边缘重排（Ordering）四种信息损耗方式。
+
+在 244 行 / 2,573 Token 的测试日志上（预算 60 Token）：
+
+| 压缩策略 | 使用 Token | 保住失败断言？ | 保住总结行？ |
+| :--- | :---: | :---: | :---: |
+| 仅留头部（head） | 55 | ❌ False | ❌ False |
+| 仅留尾部（tail） | 55 | ❌ False | ✅ True |
+| 头 + 尾（head and tail） | 48 | ❌ False | ✅ True |
+| **正则信号抽取（`extract_lines`）** | **55** | **✅ True** | **✅ True** |
+
+- **事实感知摘要（`extractive_summary`）**：不调模型，先用 Step 3 抽取器把旧轮次里最新生效的事实原样保留（自动去掉旧值、弱猜测与撤回），其余对话只留首句；
+- **边缘重排（`edge_order`）**：基于 Liu et al. (2023) *Lost in the Middle* 论文，把最重要的记忆放在区块的**最开头和最末尾**，最弱的放在中间。
+- **原则**：**丢信息越多的策略，失败得越静默**，因此优先用失败可见的抽取与丢弃，最后才用摘要。
+
+---
+
+<span id='step-11'></span>
+## Step 11｜零侵入接入 C10 Harness
+
+**目标**：用一行 `attach_memory(agent, memory, budget)` 把整套记忆接入 [C10 Agent Harness](/blog/20261225-build-agent-harness-from-scratch/post)，**不修改一行主循环代码**。
+
+写路径通过 `agent.log.subscribe(hook)` 监听 `UserMessage / ToolCall / ToolResult / Final`，读路径替换 `agent.builder = BudgetedContextBuilder(...)`，并包裹 `agent.run` 确保即使撞上 `max_steps` 或模型报错也能在 `finally` 里关闭并总结任务。
+
+<Collapse title='实战排坑：离线单测全绿时漏掉的 9 个真实集成 Bug（选录 4 个）'>
+
+1. `attach_memory` 替换 builder 时静默丢掉了原有的 `repo` 地图区块；
+2. 多次运行共用了同一个 `task_id`，导致不同任务的轨迹被错误合并；
+3. 成功调用的默认 `reward` 误记为 `0`，导致永远归纳不出一条程序规则；
+4. 进程重启调用 `AgentMemory.load` 后新生成的 ID 与旧 ID 冲突，覆盖了已有记忆。
+
+**教训**：集成必须带着**进程重启**真跑一遍，并亲自检查最终送进模型的真实 Prompt！
+
+</Collapse>
+
+---
+
+<span id='step-12'></span>
+## Step 12｜记忆评测、因果消融与真实模型实测
+
+为了做出严格的**因果声明**（证明确实是记忆带来了提升），固定阅读器、任务和 20 组随机种子，只切换 4 种上下文条件：`no_memory`、`full_transcript`、`retrieved`、`oracle`。
+
+### 1. 事实世界（Facts World，800 探针，B = 1024）与因果消融
+
+| 变体 / 条件 | 总准确率 | 更新事实 | 谣言/猜测 | 次日临时覆盖 | 已陈述事实 | 平均 Token |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| `no_memory` | 0.578 | 0.62 | 0.00 | 0.00 | 0.31 | 517 |
+| `full_transcript` | 0.749 | 0.87 | 0.06 | 0.00 | 0.67 | 970 |
+| **`retrieved`（完整系统）** | **0.999** | **1.00** | **1.00** | **1.00** | **1.00** | **582** |
+| `oracle`（理论上限） | 1.000 | 1.00 | 1.00 | 1.00 | 1.00 | 80 |
+| 消融：只追加（关闭 SUPERSEDE） | 0.966 | **0.66** | 0.97 | 0.93 | 1.00 | 581 |
+| 消融：去掉 Writer 与 Scope 门控 | 0.946 | 1.00 | 0.87 | **0.00** | 0.98 | 735 |
+| 消融：仅按近期排序（recency only） | 0.686 | 0.92 | 0.13 | 0.10 | 0.49 | 582 |
+| **因果验证：篡改记忆值（Corrupted）** | **0.585** | 0.72 | 0.03 | 0.00 | **0.31** | 582 |
+
+> **因果铁证**：把记忆库里的每个值替换成错误值后，准确率立刻从 **`0.999` 暴跌到 `0.585`**，证明阅读器确确实实在用记忆！
+
+### 2. 部署世界（Deploy World，480 任务）：步数上限陷阱
+
+- 在紧预算 `B=256` 下，`full_transcript` 成功率（`0.394`）惨败于 `no_memory`（`0.713`），`retrieved` 达 **`0.821`**；
+- 在 `B=1024`、步数上限为 `8` 时，`no_memory` 成功率 `0.713`，`retrieved` 达 `0.929`；**但只要把步数上限放宽到 `9`，两者成功率都变成 `1.000`**！真正稳定的收益是**平均步数减半（`5.84` 步 → `2.77` 步）**——因此汇报成功率时必须同时汇报步数上限。
+
+### 3. 真实模型 + 跨进程重启 + 真实落盘实测（`Qwen2.5-0.5B-Instruct`）
+
+进程 1 教给 Agent 16 个项目的部署区域并迁移其中 8 个，保存 `memory.json` 后退出；**进程 2 重启新 Agent** 逐个部署（`B=768`）：
+
+| 条件 | 正确部署 | 迁移项目正确 | 误用旧值 | Prompt Token |
+| :--- | :---: | :---: | :---: | :---: |
+| `no_memory` | 0 / 16 | 0 / 8 | 0 | 268 |
+| `full_transcript`（正确答案全在 Prompt 里！） | **3 / 16** | 2 / 8 | 1 | 944 |
+| `retrieved`（Hashing 向量） | **13 / 16** | 8 / 8 | 0 | 350 |
+| **`retrieved`（MiniLM 语义向量）** | **16 / 16** | **8 / 8** | **0** | **368** |
+| `oracle` | 16 / 16 | 8 / 8 | 0 | 283 |
+
+> **最扎心的真实模型发现**：**“事实在 Prompt 里”完全不等于“模型能用对它”！** `full_transcript` 16/16 全在上下文里，0.5B 模型只答对 3 个；而 `retrieved` 帮它删掉旧值、压到 350 Token 后立刻跳到 13/16，换上 MiniLM 把正确记忆排到第 1 位后直接 **16/16 全对**！
+
+---
+
+<span id='comparison'></span>
+## 13｜四种记忆横向对比
+
+| 记忆类型 | 存什么 | 谁来写 | 生命周期与更新方式 | 怎么读 | 主要翻车方式 |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **工作记忆（Working）** | 目标、计划、待解问题 | Agent 小增量更新 | 原地覆盖，仅存活单次任务 | 始终必选常驻上下文 | 畸形更新（仅损及提及字段） |
+| **情景记忆（Episodic）** | `(s, a, o, r, t)` 与一行摘要 | Hook 无判断追加 | 只追加，永久保留 | 摘要经混合检索召回 | 直接读原始日志过于冗长 |
+| **语义记忆（Semantic）** | `(主体, 属性) → 值` | 抽取器 + 写入门控 | ADD/UPDATE/SUPERSEDE/DELETE，保留历史 | 混合检索 | 过时或错误的值显得很笃定 |
+| **程序记忆（Procedural）** | 触发条件、错误、模板步骤 | 会话结束归纳 | 跨项目合并，带成功率记录 | 混合检索或查表 | 从单个项目怪癖过度泛化 |
+
+---
+
+<span id='trusted'></span>
+## 14｜可信基准对拍（`compare_trusted.py`）
+
+- **`TensorIndex` vs. PyTorch `F.cosine_similarity + topk`**：50/50 次查询排序 100% 一致，最大分差仅 `5.96e-8`；
+- **贪心打包器 vs. 暴力精确背包（300 组随机块）**：贪心平均达到最优价值的 **`98.2%`**（179/300 次直接找到全局最优，最差 `78.8%`）。
+
+---
+
+<span id='run-everything'></span>
+## 15｜一键复现全部实验
+
+```bash
+.venv/bin/python -m pytest c11-agent-memory -m "not slow and not gpu and not network"
+.venv/bin/python c11-agent-memory/scripts/demo_pipeline.py
+.venv/bin/python c11-agent-memory/scripts/demo_compress.py
+.venv/bin/python c11-agent-memory/scripts/demo_harness.py
+.venv/bin/python c11-agent-memory/scripts/break_it.py
+.venv/bin/python c11-agent-memory/scripts/eval_memory.py --seeds 20
+.venv/bin/python c11-agent-memory/benchmarks/bench_index.py
+.venv/bin/python c11-agent-memory/scripts/compare_trusted.py
+.venv/bin/python c11-agent-memory/scripts/run_real_agent.py --embedder minilm --conditions retrieved
+```
+
+快速测试套件共 **108 passed**（约 9.5 秒，无需 GPU）。
+
+---
+
+<span id='exercises'></span>
+## 16｜进阶练习与核心总结
+
+<Collapse title='展开查看 5 道进阶工程练习'>
+
+1. **（中）保护核心长块**：修复 Step 9 在 $B=160$ 丢弃关键修复规则的问题（为程序记忆加保底或按最新错误加权）。
+2. **（难）构建同义改写世界**：把探针改写为与原文少共词的问法，对比 Hashing 与 MiniLM，检验纯语义与混合检索是否依然打平。
+3. **（难）构造“近期权重 $\beta$ 真正重要”的世界**：加入无主键、会自然过期的自由文本笔记，找到优于 $\beta=0$ 的权重并如实汇报。
+4. **（中）量化真实阅读器差距**：给 `eval_lm_reader.py` 加 Bootstrap 置信区间，并测试 `edge_order` 能否救回 Hashing 漏掉的 3 个部署。
+5. **（中）闭环程序记忆反馈**：把 `ProcedureStore.record_outcome` 接进 `MemoryHook`，构造 5 轮后失效的旧规则并验证它自动降权。
+
+</Collapse>
+
+---
+
+<span id='references'></span>
+## 17｜参考文献
+
+<Collapse title='展开查看完整参考论文与资源清单'>
+
+- **记忆架构**：[CoALA (Sumers et al., 2023)](https://arxiv.org/abs/2309.02427) · [Generative Agents (Park et al., 2023)](https://arxiv.org/abs/2304.03442) · [Mem0 (Chhikara et al., 2025)](https://arxiv.org/abs/2504.19413) · [Zep (Rasmussen et al., 2025)](https://arxiv.org/abs/2501.13956)
+- **向量与检索**：[Feature Hashing (Weinberger et al., 2009)](https://arxiv.org/abs/0902.2206) · [Sentence-BERT (2019)](https://arxiv.org/abs/1908.10084) · [all-MiniLM-L6-v2](https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2) · [HNSW (2016)](https://arxiv.org/abs/1603.09320) · [MMR (1998)](https://doi.org/10.1145/290941.291025)
+- **上下文与源码**：[Lost in the Middle (Liu et al., 2023)](https://arxiv.org/abs/2307.03172) · [c11-agent-memory (GitHub)](https://github.com/srini-anirudh/blog-coding-tutorials/tree/main/c11-agent-memory)
+
+</Collapse>
+
+---
+
+## 来源与版权声明
+
+本文为英文实战教程的中文学习译文，**非原创，版权归原作者 Anirudh Srinivasan 所有**：
+
+- **原文作者**：Anirudh Srinivasan
+- **原文标题**：*Add Memory and Context Engineering to the Agent*
+- **原文链接**：[https://srini-anirudh.github.io/blogs/add-memory-to-the-agent/](https://srini-anirudh.github.io/blogs/add-memory-to-the-agent/)
+- **前篇站内中文译文**：[【译】用 Python 从零构建一个 Agent Harness（完整版）](/blog/20261225-build-agent-harness-from-scratch/post)
