@@ -14,6 +14,11 @@ comment: true
 ---
 
 import { Collapse } from 'astro-pure/user'
+import {
+  EditFormatsDemo,
+  PermissionClassifierDemo,
+  TruncationDemo
+} from '@/components/blog/HarnessDemos'
 import TldrCard from '@/components/blog/TldrCard.astro'
 
 <TldrCard label='翻译与版权声明'>
@@ -125,16 +130,16 @@ python -m venv .venv && .venv/bin/pip install -e ".[dev]"
 Agent 就是一个循环：调用模型；如果它请求工具，就执行工具、追加结果、再调一次模型；否则停止。
 
 ```python
-# Listing 1：最初形态的完整 Agent
+# Listing 1：最初形态的完整 Agent（8 行核心循环）
 def run_minimal(model, tools: dict[str, Callable[..., str]], task: str) -> list[dict]:
-    context = [{"role": "user", "content": task}]
+    context = [{"role": "user", "content": task}]  # 1. 初始化上下文，放入用户任务
     while True:
-        response = model.complete(context, tools=[])
-        context.append(response.to_message().to_dict())
-        if response.final:
+        response = model.complete(context, tools=[])  # 2. 调用模型生成回复
+        context.append(response.to_message().to_dict())  # 3. 立即追加模型回复（含工具调用请求）
+        if response.final:  # 4. 如果没有工具调用且没有解析错误，则任务结束
             break
-        for call in response.tool_calls:
-            result = tools[call.name](**call.arguments)
+        for call in response.tool_calls:  # 5. 逐个执行模型请求的工具
+            result = tools[call.name](**call.arguments)  # ⚠️ 无保护：工具不存在或参数错会直接崩
             context.append({"role": "tool", "tool_call_id": call.id, "content": str(result)})
     return context
 ```
@@ -227,25 +232,25 @@ def build_tool(fn: Callable[..., Any], name: str | None = None,
 # Listing 4：类型注解转 JSON Schema（未知类型在导入期即报错，不留到运行时）
 def type_to_schema(tp: Any) -> dict[str, Any]:
     """Translate one type hint into a JSON-schema fragment."""
-    if tp in _PRIMITIVES:
+    if tp in _PRIMITIVES:  # 基础类型：str / int / float / bool
         return dict(_PRIMITIVES[tp])
-    if inspect.isclass(tp) and issubclass(tp, enum.Enum):
+    if inspect.isclass(tp) and issubclass(tp, enum.Enum):  # 枚举类转为 string + enum 列表
         return {"type": "string", "enum": [m.value for m in tp]}
-    origin, args = get_origin(tp), get_args(tp)
-    if origin is Literal:
+    origin, args = get_origin(tp), get_args(tp)  # 拆解泛型容器（如 list[int]、Optional[str]）
+    if origin is Literal:  # Literal["a", "b"] -> enum 约束
         kinds = {type(a) for a in args}
         base = type_to_schema(kinds.pop()) if len(kinds) == 1 else {}
         return {**base, "enum": list(args)}
-    if origin in (Union, types.UnionType):
+    if origin in (Union, types.UnionType):  # 处理 X | None（即 Optional[X]）或多类型联合
         non_null = [a for a in args if a is not type(None)]
-        if len(non_null) == 1:            # Optional[X]：用“非必填”表达可空
+        if len(non_null) == 1:            # Optional[X]：用“不在 required 里”表达可空
             return type_to_schema(non_null[0])
         return {"anyOf": [type_to_schema(a) for a in non_null]}
-    if origin in (list, tuple, set, frozenset):
+    if origin in (list, tuple, set, frozenset):  # 序列/集合统一映射为 JSON array
         return {"type": "array", "items": type_to_schema(args[0])} if args else {"type": "array"}
     if origin is dict:
         return {"type": "object"}
-    raise TypeError(f"no JSON schema for type hint {tp!r}")
+    raise TypeError(f"no JSON schema for type hint {tp!r}")  # 不支持的类型提前暴露，绝不静默
 ```
 
 由于 Schema 每轮都要塞进 Prompt，我们用真实分词器实测每个工具的开销：
@@ -493,16 +498,18 @@ normal path: run() returned after 3.0s with 'done'
 解法是为每条命令开独立会话（`start_new_session=True`），让子进程成为进程组组长（`pgid = proc.pid`），超时、超内存或命令退出后统一 `kill_group(pgid)`：
 
 ```python
-# Listing 11：两种沙箱共用的进程执行核心
+# Listing 11：两种沙箱共用的进程执行核心（核心难点：进程组强杀 + 恒定内存读流）
 def run_process(argv: list[str], cwd: Path, env: dict[str, str], timeout_s: float,
                 preexec: Callable[[], None] | None = None, memory_mb: int | None = None,
                 capture_bytes: int = 1_000_000, label: str | None = None,
                 on_kill: Callable[[], None] | None = None) -> ExecResult:
     start = time.monotonic()
+    # start_new_session=True 让子进程自立门户成为进程组组长，后续可按 pgid 整组强杀
     proc = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                             start_new_session=True, preexec_fn=preexec)
     pgid = proc.pid
+    # 用独立守护线程持续抽干 stdout/stderr，避免缓冲区满导致子进程死锁
     out, err = _Capture(capture_bytes), _Capture(capture_bytes)
     readers = [threading.Thread(target=_pump, args=(proc.stdout, out), daemon=True),
                threading.Thread(target=_pump, args=(proc.stderr, err), daemon=True)]
@@ -511,23 +518,23 @@ def run_process(argv: list[str], cwd: Path, env: dict[str, str], timeout_s: floa
 
     killed: str | None = None
     ticks = 0
-    while proc.poll() is None:
+    while proc.poll() is None:  # 主循环：子进程未退出时持续监控时间与内存
         ticks += 1
         if time.monotonic() - start > timeout_s:
             killed = "timeout"
         elif memory_mb is not None and ticks % 5 == 0 and _group_rss_mb(pgid) > memory_mb:
-            killed = "memory"  # 每 ~0.25s 轮询一次：`ps` 太慢不能每 tick 调
+            killed = "memory"  # 每 5 个 tick（~0.25s）查一次组内存，避免频繁调 `ps` 拖慢速度
         if killed:
             if on_kill:
-                on_kill()
-            kill_group(pgid)
+                on_kill()  # 例如 Docker 后端在这里额外执行 docker rm -f
+            kill_group(pgid)  # 向整个进程组发 SIGTERM -> SIGKILL
             break
         try:
-            proc.wait(timeout=0.05)
+            proc.wait(timeout=0.05)  # 进程一退出立刻返回，避免固定 sleep 白等 50ms
         except subprocess.TimeoutExpired:
             pass
     proc.wait()
-    # 主进程退出后，`cmd &` 子进程可能仍占着管道，清理整个进程组
+    # 主进程退出后，`cmd &` 后台子进程可能仍占着管道，必须再清一次整个进程组
     kill_group(pgid, grace_s=0.1)
     for t in readers:
         t.join(timeout=2)
@@ -677,6 +684,8 @@ def apply_hunks(text: str, hunks: list[Hunk], strict: bool = False) -> Applied:
 
 ### 7 种失误 × 200 次实测结果（`bench_edit_formats.py`）
 
+<EditFormatsDemo client:visible />
+
 ```text
 200 trials per cell, one-line edits in 20 real Python files
 
@@ -701,21 +710,22 @@ mean tokens per edit                    1667                  77                
 第一版 `reindent`（Listing 16）只平移以 `src` 开头的行，导致比首行更浅的 `z = 2` 被硬塞进 `if` 块，语法合法但逻辑被篡改！修复版（Listing 17）让所有非空行统一平移相同缩进差：
 
 ```python
-# Listing 17：修复后的 reindent，所有非空行平移相同缩进量
+# Listing 17：修复后的 reindent，所有非空行平移相同缩进量（解决隐形逻辑损坏 Bug）
 def reindent(new: list[str], old_block: list[str], matched: list[str]) -> list[str]:
-    src = next((_indent(x) for x in old_block if x.strip()), "")
-    dst = next((_indent(x) for x in matched if x.strip()), "")
+    src = next((_indent(x) for x in old_block if x.strip()), "")  # 模型引用块首行缩进
+    dst = next((_indent(x) for x in matched if x.strip()), "")    # 文件实际命中块首行缩进
     if src == dst:
-        return new
+        return new  # 缩进一致，原样返回
     out = []
     for line in new:
         if not line.strip():
-            out.append("")
+            out.append("")  # 空行不留多余空格
         elif line.startswith(src):
-            out.append(dst + line[len(src):])
+            out.append(dst + line[len(src):])  # 常规行：替换公共缩进前缀
         else:
+            # 关键修复：比首行更浅的行（如跳出 if 块的下一行）也按相同列差平移
             width = len(_indent(line)) + len(dst) - len(src)
-            if width < 0:
+            if width < 0:  # 平移后缩进为负说明结构已破坏，直接拒绝而非猜测
                 raise EditError(f"cannot shift this line left by {len(src) - len(dst)} columns: {line!r}")
             out.append(dst[:width] + line.lstrip())
     return out
@@ -989,6 +999,8 @@ def classify_command(command: str) -> Risk:
 
 ### 破坏实验（Break it）：字符串分类器的局限
 
+<PermissionClassifierDemo client:visible />
+
 ```text
 WORKSPACE_WRITE  python -c "import shutil; shutil.rmtree('/')"
 WORKSPACE_WRITE  bash deploy.sh
@@ -1166,7 +1178,7 @@ class EventLog:
 ```python
 # Listing 38：从事件流重建聊天历史（严格满足 log.to_messages() == live_history）
     def to_messages(self) -> list[Message]:
-        history: list[tuple[int, Message]] = []
+        history: list[tuple[int, Message]] = []  # 存 (事件序号 seq, Message) 方便压缩按 seq 精准定位
         for e in self.events:
             d = e.data
             if e.type == "UserMessage":
@@ -1177,6 +1189,7 @@ class EventLog:
             elif e.type == "ToolResult":
                 history.append((e.seq, Message("tool", d["content"], tool_call_id=d["id"], name=d["name"])))
             elif e.type == "Compaction":
+                # 关键点：按事件位置切分，把 kept_from_seq 之前的旧历史替换为 1 条摘要消息
                 cut = next(i for i, (s, _) in enumerate(history) if s == d["kept_from_seq"])
                 history = [(e.seq, Message("user", d["summary"]))] + history[cut:]
         return [m for _, m in history]
@@ -1242,13 +1255,16 @@ head + tail + rescue              1292           87         100.0%
 def truncate_output(text: str, max_lines: int = 120, max_line_chars: int = 400,
                     head: int = 30, tail: int = 50, max_rescued: int = 30,
                     spill_path: Path | None = None, spill_name: str | None = None) -> Truncated:
+    # 1. 先限制单行最大字符数，防止单行超长压缩 JSON/日志撑爆上下文
     lines = [ln if len(ln) <= max_line_chars else ln[:max_line_chars] + f" ...[{len(ln) - max_line_chars} chars]"
              for ln in text.splitlines()]
     n = len(lines)
     if n <= max_lines:
         return Truncated("\n".join(lines), n, n, 0, truncated=False)
+    # 2. 固定保留头部 30 行与尾部 50 行
     head, tail = min(head, max_lines // 3), min(tail, max_lines // 2)
     keep = set(range(head)) | set(range(n - tail, n))
+    # 3. 在中间被裁掉的区域里，扫描命中 ERROR_PATTERNS 的行，连同前后各 1 行抢救出来（上限 30 行）
     rescued, budget = 0, min(max_rescued, max_lines - len(keep))
     for i in range(head, n - tail):
         if rescued >= budget: break
@@ -1256,10 +1272,12 @@ def truncate_output(text: str, max_lines: int = 120, max_line_chars: int = 400,
             for j in (i - 1, i, i + 1):
                 if head <= j < n - tail and j not in keep and rescued < budget:
                     keep.add(j); rescued += 1
+    # 4. 按行号拼接并在间隙插入省略标记
     out, prev = [], -1
     for i in sorted(keep):
         if i != prev + 1: out.append(f"... [{i - prev - 1} lines omitted] ...")
         out.append(lines[i]); prev = i
+    # 5. 检查进程捕获层是否提前丢过字节，并如实写入落盘文件与页脚提示
     dropped = capture_dropped_bytes(text)
     lost = f"; {dropped} bytes were dropped from the middle during capture and are lost" if dropped else ""
     if spill_path is not None:
@@ -1271,6 +1289,8 @@ def truncate_output(text: str, max_lines: int = 120, max_line_chars: int = 400,
         out.append(f"[output truncated: showing {len(keep)} of {n} lines{lost}]")
     return Truncated("\n".join(out), n, len(keep), rescued, truncated=True)
 ```
+
+<TruncationDemo client:visible />
 
 ### 两个真实破坏实验（Break it）
 1. **日志洪泛**：如果在断言前面多出 200 行 `FAILED`，30 行抢救预算从上往下很快花光，导致后面的 `AssertionError` 丢失（`assertion kept False`）；
@@ -1284,29 +1304,32 @@ def truncate_output(text: str, max_lines: int = 120, max_line_chars: int = 400,
 **目标**：让 Agent 随时存档回滚，但**绝不动用户的 `HEAD`、分支和暂存区**。
 
 ```python
-# Listing 42 & 43：基于临时 GIT_INDEX_FILE 与私有 ref 的无痕快照与还原
+# Listing 42 & 43：基于临时 GIT_INDEX_FILE 与私有 ref 的无痕快照与还原（核心难点：不动用户分支）
 def create_checkpoint(root: Path, label: str) -> str:
     with tempfile.TemporaryDirectory() as tmp:
+        # 指向临时索引文件，避免污染用户自己的 git add 暂存区
         env = {"GIT_INDEX_FILE": str(Path(tmp) / "index"),
                "GIT_AUTHOR_NAME": "harness", "GIT_AUTHOR_EMAIL": "harness@example.com",
                "GIT_COMMITTER_NAME": "harness", "GIT_COMMITTER_EMAIL": "harness@example.com"}
-        git(root, "add", "-A", env=env)
-        tree = git(root, "write-tree", env=env).strip()
+        git(root, "add", "-A", env=env)               # 把当前工作区（含未跟踪文件）写入临时索引
+        tree = git(root, "write-tree", env=env).strip()  # 生成 Git tree 对象哈希
     head = git(root, "rev-parse", "--verify", "-q", "HEAD", check=False).strip()
     parent = ["-p", head] if head else []
+    # 直接底层 commit-tree 创建孤立提交对象（不会移动当前分支 HEAD！）
     sha = git(root, "commit-tree", tree, *parent, "-m", f"harness checkpoint: {label}", env=env).strip()
     n = len(list_checkpoints(root))
-    git(root, "update-ref", f"{REF_PREFIX}{n:03d}", sha)
+    git(root, "update-ref", f"{REF_PREFIX}{n:03d}", sha)  # 挂在私有引用下防止被 git gc 回收
     return sha
 
 def restore_checkpoint(root: Path, sha: str) -> list[str]:
-    git(root, "cat-file", "-e", f"{sha}^{{commit}}")
+    git(root, "cat-file", "-e", f"{sha}^{{commit}}")  # 确认检查点提交存在
     in_checkpoint = set(git(root, "ls-tree", "-r", "--name-only", sha).splitlines())
     present = set(git(root, "ls-files", "--cached", "--others", "--exclude-standard").splitlines())
+    # 关键步骤：git restore 不会删掉检查点之后新建的文件，必须手动先清理
     removed = sorted(p for p in present - in_checkpoint if (Path(root) / p).exists())
     for p in removed:
         (Path(root) / p).unlink()
-    git(root, "restore", f"--source={sha}", "--worktree", "--", ".")
+    git(root, "restore", f"--source={sha}", "--worktree", "--", ".")  # 还原所有受控文件内容
     return removed
 ```
 
@@ -1353,23 +1376,25 @@ prompt tokens    53343   completion tokens 863
 把前面 18 步全部装进 `Agent.run(task)`（Listing 45）：骨架与 [Step 01](#step-01) 完全一样，多出来的全都是护栏——4 种退出状态（`done`、`max_steps`、`protocol_errors`、`model_error`）与瞬态错误退避重试：
 
 ```python
-# Listing 45：完整生产级主循环
+# Listing 45：完整生产级主循环（与 Step 1 同骨架，外围套满日志、检查点、压缩与止损护栏）
     def run(self, task: str) -> AgentResult:
         self.state.task = task
+        # 1. 记录初始用户任务，并在 Git 仓库中自动打一个“运行前”无痕检查点兜底
         self._append_message(self.log.append("UserMessage", 0, content=task).seq, Message("user", task))
         if self.config.checkpoint_on_start and is_repo(self.workspace):
             sha = create_checkpoint(self.workspace, "start of run")
             self.log.append("Checkpoint", 0, sha=sha, label="start of run")
 
-        protocol_errors = 0
+        protocol_errors = 0  # 连续协议错误计数器（防畸形 JSON 死循环烧钱）
         for step in range(1, self.config.max_steps + 1):
             self.state.step = step
-            context = self._build_context(step)
+            context = self._build_context(step)  # 2. 按需触发上下文压缩并拼装本轮 Prompt
             try:
-                response = self._call_model(context, step)
+                response = self._call_model(context, step)  # 3. 调模型（内含限流指数退避重试）
             except ModelError as e:
                 self.log.append("Error", step, kind="model", message=str(e))
                 return self._finish("model_error", str(e), step)
+            # 4. 将模型回复、Token 用量与上下文区块拆分全部落入 JSONL 日志
             ev = self.log.append("ModelResponse", step, text=response.text,
                                  tool_calls=[{"id": c.id, "name": c.name, "arguments": c.arguments}
                                              for c in response.tool_calls],
@@ -1378,10 +1403,11 @@ prompt tokens    53343   completion tokens 863
                                         "completion": response.usage.completion_tokens},
                                  context=context.breakdown)
             self._append_message(ev.seq, response.to_message())
-            if response.final:
+            if response.final:  # 5. 无工具调用且无解析错误 -> 正常退出（注意：done 不等于成功！）
                 self.log.append("Final", step, text=response.text)
                 return self._finish("done", response.text, step)
 
+            # 6. 依次执行校验 -> 权限审批 -> 沙箱调用 -> 截断结果，并把解析错误作为反馈退回给模型
             step_had_protocol_error = bool(response.parse_errors)
             for call in response.tool_calls:
                 step_had_protocol_error |= self._run_tool(call, step)
@@ -1390,6 +1416,7 @@ prompt tokens    53343   completion tokens 863
                 ev = self.log.append("UserMessage", step, content=feedback, kind="feedback")
                 self._append_message(ev.seq, Message("user", feedback))
 
+            # 7. 连续协议错误达上限（默认 4 次）强制止损
             protocol_errors = protocol_errors + 1 if step_had_protocol_error else 0
             if protocol_errors >= self.config.max_protocol_errors:
                 return self._finish("protocol_errors", "too many malformed tool calls in a row", step)
