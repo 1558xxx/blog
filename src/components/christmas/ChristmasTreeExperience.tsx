@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 
+import { ChristmasBgmEngine } from './christmas-audio'
+
 // ============================================================================
-// 圣诞极光开场动画 + 左下角常驻 3D 旋转圣诞树组件
+// 圣诞极光开场动画 + 左下角常驻 3D 旋转圣诞树组件 + 现代圣诞配乐
 // 还原 6 段完整视觉节奏：
 //   1. 极光星空 + 驯鹿剪影 + 流星划过
 //   2. 冰蓝星光粒子汇聚成 3D 粒子圣诞树 + 冰湖波纹
@@ -12,6 +14,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 // ============================================================================
 
 const SESSION_KEY = 'qinghuan_christmas_intro_seen_v1'
+const MUTE_KEY = 'qinghuan_christmas_bgm_muted_v1'
 
 interface GlowSprites {
   white: HTMLCanvasElement
@@ -317,10 +320,16 @@ function drawGiftBoxes(
 // ============================================================================
 function DockedChristmasTree({
   onReplay,
-  onHide
+  onHide,
+  musicOn,
+  needsUnlock,
+  onToggleMusic
 }: {
   onReplay: () => void
   onHide: () => void
+  musicOn: boolean
+  needsUnlock: boolean
+  onToggleMusic: () => void
 }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const [hovered, setHovered] = useState(false)
@@ -521,6 +530,22 @@ function DockedChristmasTree({
             className='block h-[148px] w-[118px] drop-shadow-[0_6px_18px_rgba(0,0,0,0.22)] sm:h-[196px] sm:w-[156px]'
           />
         </button>
+
+        {/* 常驻音乐开关键：看文章时随时一键静音/开启 */}
+        <button
+          type='button'
+          onClick={onToggleMusic}
+          aria-label={musicOn ? '关闭圣诞背景音乐' : '开启圣诞背景音乐'}
+          title={musicOn ? '点击静音圣诞配乐' : '点击开启圣诞配乐'}
+          className={`mt-0.5 flex cursor-pointer items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-medium shadow-sm backdrop-blur-md transition-all hover:scale-105 ${
+            musicOn
+              ? 'border-amber-400/50 bg-background/90 text-foreground'
+              : 'border-border bg-background/85 text-muted-foreground hover:text-foreground'
+          }`}
+        >
+          <span>{musicOn ? '🔊' : '🔇'}</span>
+          <span>{musicOn ? '配乐中' : needsUnlock ? '点此放歌' : '已静音'}</span>
+        </button>
       </div>
     </div>
   )
@@ -531,7 +556,17 @@ function DockedChristmasTree({
 // ============================================================================
 const INTRO_DURATION = 15.8 // 总时长（秒），最后 1.3s 渐隐收束到左下角
 
-function FullscreenChristmasIntro({ onFinish }: { onFinish: () => void }) {
+function FullscreenChristmasIntro({
+  onFinish,
+  musicOn,
+  needsUnlock,
+  onToggleMusic
+}: {
+  onFinish: () => void
+  musicOn: boolean
+  needsUnlock: boolean
+  onToggleMusic: () => void
+}) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const [fading, setFading] = useState(false)
   const doneRef = useRef(false)
@@ -1033,32 +1068,130 @@ function FullscreenChristmasIntro({ onFinish }: { onFinish: () => void }) {
     >
       <canvas ref={canvasRef} className='block h-full w-full' />
 
-      {/* Top-right Skip / Enter Blog button */}
-      <button
-        type='button'
-        onClick={triggerFinish}
-        className='fixed top-4 right-4 z-[101] cursor-pointer rounded-full border border-white/25 bg-slate-900/55 px-4 py-1.5 text-xs font-medium text-sky-100 backdrop-blur-md transition-all hover:border-amber-300/60 hover:bg-slate-800/80 hover:text-amber-200 sm:top-6 sm:right-6'
-      >
-        跳过动画 · 进入博客 →
-      </button>
+      {/* Top-right Music Toggle + Skip / Enter Blog controls */}
+      <div className='fixed top-4 right-4 z-[101] flex items-center gap-2 sm:top-6 sm:right-6'>
+        <button
+          type='button'
+          onClick={onToggleMusic}
+          aria-label={musicOn ? '静音圣诞配乐' : '开启圣诞配乐'}
+          className={`cursor-pointer rounded-full border px-3.5 py-1.5 text-xs font-medium backdrop-blur-md transition-all ${
+            musicOn
+              ? 'border-amber-300/55 bg-amber-500/20 text-amber-100 hover:bg-amber-500/30'
+              : 'border-white/25 bg-slate-900/60 text-sky-100 hover:border-amber-300/60 hover:text-amber-200'
+          }`}
+        >
+          {musicOn ? '🔊 圣诞配乐 · 开' : needsUnlock ? '🔇 点击开启配乐' : '🔇 配乐已静音'}
+        </button>
+        <button
+          type='button'
+          onClick={triggerFinish}
+          className='cursor-pointer rounded-full border border-white/25 bg-slate-900/55 px-4 py-1.5 text-xs font-medium text-sky-100 backdrop-blur-md transition-all hover:border-amber-300/60 hover:bg-slate-800/80 hover:text-amber-200'
+        >
+          跳过动画 · 进入博客 →
+        </button>
+      </div>
     </div>
   )
 }
 
 // ============================================================================
-// 主入口组件：首次进入播放全屏动画，结束后常驻左下角旋转圣诞树
+// 主入口组件：首次进入播放全屏动画 + 配乐，结束后常驻左下角旋转圣诞树并继续配乐
 // ============================================================================
 export default function ChristmasTreeExperience() {
   const [mode, setMode] = useState<'idle' | 'intro' | 'docked' | 'minimized'>('idle')
+  const [muted, setMuted] = useState<boolean>(false)
+  const [musicOn, setMusicOn] = useState<boolean>(false)
+  const [needsUnlock, setNeedsUnlock] = useState<boolean>(false)
+  const engineRef = useRef<ChristmasBgmEngine | null>(null)
 
+  const getEngine = useCallback(() => {
+    if (!engineRef.current) {
+      engineRef.current = new ChristmasBgmEngine()
+    }
+    return engineRef.current
+  }, [])
+
+  // Initialize mode & attempt autoplay if not muted
   useEffect(() => {
+    let initialMuted = false
+    try {
+      initialMuted = window.localStorage.getItem(MUTE_KEY) === '1'
+      setMuted(initialMuted)
+    } catch {
+      // ignore
+    }
+
     try {
       const seen = window.sessionStorage.getItem(SESSION_KEY)
       setMode(seen ? 'docked' : 'intro')
     } catch {
       setMode('intro')
     }
-  }, [])
+
+    if (!initialMuted) {
+      const eng = getEngine()
+      eng.start().then((ok) => {
+        if (ok) {
+          setMusicOn(true)
+          setNeedsUnlock(false)
+        } else {
+          setMusicOn(false)
+          setNeedsUnlock(true)
+        }
+      })
+    }
+
+    return () => {
+      engineRef.current?.dispose()
+      engineRef.current = null
+    }
+  }, [getEngine])
+
+  // If browser blocked initial autoplay before first gesture, auto-unlock on first pointer/key interaction
+  useEffect(() => {
+    if (muted || !needsUnlock) return
+    const unlock = () => {
+      const eng = getEngine()
+      eng.start().then((ok) => {
+        if (ok) {
+          setMusicOn(true)
+          setNeedsUnlock(false)
+        }
+      })
+    }
+    window.addEventListener('pointerdown', unlock, { once: true })
+    window.addEventListener('keydown', unlock, { once: true })
+    return () => {
+      window.removeEventListener('pointerdown', unlock)
+      window.removeEventListener('keydown', unlock)
+    }
+  }, [muted, needsUnlock, getEngine])
+
+  const toggleMusic = useCallback(() => {
+    const eng = getEngine()
+    if (musicOn) {
+      eng.stop()
+      setMusicOn(false)
+      setMuted(true)
+      setNeedsUnlock(false)
+      try {
+        window.localStorage.setItem(MUTE_KEY, '1')
+      } catch {
+        // ignore
+      }
+    } else {
+      setMuted(false)
+      try {
+        window.localStorage.setItem(MUTE_KEY, '0')
+      } catch {
+        // ignore
+      }
+      eng.start().then((ok) => {
+        setMusicOn(ok)
+        setNeedsUnlock(!ok)
+      })
+    }
+  }, [musicOn, getEngine])
 
   const finishIntro = useCallback(() => {
     try {
@@ -1072,26 +1205,56 @@ export default function ChristmasTreeExperience() {
   if (mode === 'idle') return null
 
   if (mode === 'intro') {
-    return <FullscreenChristmasIntro onFinish={finishIntro} />
+    return (
+      <FullscreenChristmasIntro
+        onFinish={finishIntro}
+        musicOn={musicOn}
+        needsUnlock={needsUnlock}
+        onToggleMusic={toggleMusic}
+      />
+    )
   }
 
   if (mode === 'minimized') {
     return (
-      <button
-        type='button'
-        onClick={() => setMode('docked')}
-        title='展开旋转圣诞树'
-        className='fixed bottom-4 left-4 z-40 flex size-10 cursor-pointer items-center justify-center rounded-full border border-border bg-background/90 text-lg shadow-md backdrop-blur-md transition-transform hover:scale-110'
-      >
-        🎄
-      </button>
+      <div className='fixed bottom-4 left-4 z-40 flex items-center gap-1.5'>
+        <button
+          type='button'
+          onClick={() => setMode('docked')}
+          title='展开旋转圣诞树'
+          className='flex size-10 cursor-pointer items-center justify-center rounded-full border border-border bg-background/90 text-lg shadow-md backdrop-blur-md transition-transform hover:scale-110'
+        >
+          🎄
+        </button>
+        <button
+          type='button'
+          onClick={toggleMusic}
+          title={musicOn ? '关闭圣诞配乐' : '开启圣诞配乐'}
+          className='flex size-9 cursor-pointer items-center justify-center rounded-full border border-border bg-background/90 text-sm shadow-md backdrop-blur-md transition-transform hover:scale-110'
+        >
+          {musicOn ? '🔊' : '🔇'}
+        </button>
+      </div>
     )
   }
 
   return (
     <DockedChristmasTree
-      onReplay={() => setMode('intro')}
+      onReplay={() => {
+        setMode('intro')
+        if (!muted && !musicOn) {
+          getEngine()
+            .start()
+            .then((ok) => {
+              setMusicOn(ok)
+              setNeedsUnlock(!ok)
+            })
+        }
+      }}
       onHide={() => setMode('minimized')}
+      musicOn={musicOn}
+      needsUnlock={needsUnlock}
+      onToggleMusic={toggleMusic}
     />
   )
 }
