@@ -162,8 +162,9 @@ def run_minimal(model, tools: dict[str, Callable[..., str]], task: str) -> list[
 OpenAI 兼容接口要求 `function.arguments` 为 JSON 字符串，`openai_compat.py` 中的 `to_wire` 负责转换。这里的 `ScriptedModel` 会按顺序返回原始文本并用真实解析器解析，因此畸形回复会以同样方式报错：
 
 ```python
-# Listing 2：停止规则——带解析错误的回复不算结束，这个细节马上就会起作用
+# Listing 2：停止规则——只有“既没调工具、也没解析出错”才算真正说完结束
     def final(self) -> bool:
+        # 如果模型输出了坏 JSON（parse_errors 非空），这里会返回 False，不能直接结束
         return not self.tool_calls and not self.parse_errors
 ```
 
@@ -207,28 +208,34 @@ no tool ran, no error reached the model, and the loop called it 5 times until th
 极简循环传了 `tools=[]`，模型对可用工具一无所知。模型通过 JSON Schema（名称、描述、参数）了解工具（原理见 [How language models learn to use tools](https://srini-anirudh.github.io/blogs/how-language-models-learn-to-use-tools/)）。手写 Schema 必然与代码漂移，所以我们直接从签名和 docstring 自动生成：
 
 ```python
-# Listing 3：从 Python 函数构建 Tool 与 JSON Schema
+# Listing 3：从 Python 函数自动反射生成 Tool 对象与 JSON Schema（给模型看的说明书）
 def build_tool(fn: Callable[..., Any], name: str | None = None,
                risk: Risk | Callable[[dict], Risk] = Risk.READ) -> Tool:
     """Inspect `fn` and build its Tool, including the JSON schema."""
+    # 1. 读取函数参数的类型注解（如 path: str）和文档注释（docstring）
     hints = typing.get_type_hints(fn)
     summary, param_docs = parse_docstring(fn.__doc__)
-    props: dict[str, Any] = {}
-    required: list[str] = []
-    context_param = None
+    props: dict[str, Any] = {}   # 存放每个参数的 Schema 描述
+    required: list[str] = []     # 存放必填参数名列表
+    context_param = None         # 记录哪个参数是隐藏的 ToolContext（框架注入，不给模型看）
+    # 2. 遍历函数签名的每一个参数
     for pname, p in inspect.signature(fn).parameters.items():
         hint = hints.get(pname, str)
         if hint is ToolContext:
+            # 遇到 ctx: ToolContext 直接跳过，绝不写进模型看到的 Schema
             context_param = pname
             continue
+        # 把 Python 类型翻译成 JSON Schema 类型（如 int -> {"type": "integer"}）
         prop = type_to_schema(hint)
         if pname in param_docs:
-            prop["description"] = param_docs[pname]
+            prop["description"] = param_docs[pname]  # 把 Args 里的说明写进 Schema
         if p.default is inspect.Parameter.empty:
-            required.append(pname)
+            required.append(pname)                   # 没默认值的参数就是必填项
         elif p.default is not None:
+            # 有非 None 默认值时记录下来（枚举则取其 .value）
             prop["default"] = p.default.value if isinstance(p.default, enum.Enum) else p.default
         props[pname] = prop
+    # 3. 拼出最终 JSON Schema；additionalProperties=False 禁止模型乱传未定义参数
     params = {"type": "object", "properties": props, "required": required,
               "additionalProperties": False}
     return Tool(name or fn.__name__, fn, summary, params, risk, context_param)
@@ -394,9 +401,9 @@ from harness import coding_tools
 from harness.messages import ToolCall
 
 registry = coding_tools()
-for call in [ToolCall("read_flie", {"path": "a.py"}),
-             ToolCall("read_file", {"start": "ten", "bogus": 1}),
-             ToolCall("read_file", {"path": "a.py", "start": "12"})]:
+for call in [ToolCall("read_flie", {"path": "a.py"}),                 # 坏调用 1：工具名拼错
+             ToolCall("read_file", {"start": "ten", "bogus": 1}),     # 坏调用 2：缺必填 + 类型错 + 未知参数
+             ToolCall("read_file", {"path": "a.py", "start": "12"})]: # 坏调用 3：字符串 "12" 可自动转为整数 12
     errors = registry.validate(call)
     print(call.name, call.arguments, errors or "no errors")
 ```
@@ -593,21 +600,23 @@ def run_process(argv: list[str], cwd: Path, env: dict[str, str], timeout_s: floa
 输出流用 `_Capture` 保持恒定内存（只保留前 `cap/2` 和后 `cap/2` 字节，准确统计总字节数）：
 
 ```python
-# Listing 12：任意大小输出的恒定内存捕获器
+# Listing 12：任意大小输出的恒定内存捕获器（只留头 0.5MB + 尾 0.5MB，防日志撑爆内存）
 class _Capture:
     def __init__(self, cap: int):
-        self.half = cap // 2
-        self.head = bytearray()
-        self.tail: deque[bytes] = deque()
-        self.tail_len = 0
-        self.total = 0
+        self.half = cap // 2              # 头部和尾部各分一半额度
+        self.head = bytearray()           # 存最开头的字节
+        self.tail: deque[bytes] = deque() # 双端队列存最末尾的字节（满额就从左边挤掉旧数据）
+        self.tail_len = 0                 # 当前尾部队列已存字节数
+        self.total = 0                    # 真实收到过的总字节数（即使中间丢了也要如实统计）
 
     def feed(self, chunk: bytes) -> None:
         self.total += len(chunk)
+        # 1. 先尽量把头部填满
         room = self.half - len(self.head)
         if room > 0:
             self.head += chunk[:room]
             chunk = chunk[room:]
+        # 2. 头部满后，剩余数据都塞进尾部滚动队列，超额就从最老的一端丢弃
         if chunk:
             self.tail.append(chunk)
             self.tail_len += len(chunk)
@@ -616,6 +625,7 @@ class _Capture:
 
     def text(self) -> str:
         tail = b"".join(self.tail)
+        # 算出中间到底丢弃了多少字节，并在头尾之间插入一条诚实的省略标记
         dropped = self.total - len(self.head) - len(tail)
         mid = f"\n... [{dropped} bytes not captured] ...\n".encode() if dropped > 0 else b""
         return (bytes(self.head) + mid + tail).decode("utf-8", errors="replace")
@@ -624,15 +634,18 @@ class _Capture:
 Shell 工具本身非常薄，但注意它的风险等级是一个**取决于参数的函数**（`ls` 和 `rm -rf /` 是同一个工具，[Step 09](#step-09) 会用到）：
 
 ```python
-# Listing 13：动态风险评估的 run_command 工具
+# Listing 13：动态风险评估的 run_command 工具（ls 和 rm -rf / 是同一个工具，风险随命令内容动态计算）
 @tool(risk=lambda args: classify_command(args.get("command", "")))
 def run_command(ctx: ToolContext, command: str, timeout: int = 60, cwd: str = ".") -> ToolOutput:
+    # 1. 必须先配置好沙盒才能跑 Shell 命令
     if ctx.sandbox is None:
         raise ToolError("no sandbox configured for shell commands")
     try:
+        # 2. 交给沙盒执行（底层调用 run_process，自带超时杀整组与有界捕获）
         res = ctx.sandbox.run(command, timeout=timeout, cwd=cwd)
     except ValueError as e:
         raise ToolError(str(e)) from None
+    # 3. 格式化返回文本（含退出码、stdout、stderr、耗时），并附带结构化数据供日志记录
     return ToolOutput(format_exec(res, ctx.workspace), is_error=not res.ok,
                       data={"exit_code": res.exit_code, "timed_out": res.timed_out,
                             "duration_s": round(res.duration_s, 3)})
@@ -670,48 +683,55 @@ exit code: None
 模型表达编辑有 4 种常见协议：**Whole file（整文件重写）**、**Search/replace（搜索替换）**、**Strict diff（严格行号 Diff）**、**Anchored diff（行号仅作提示的锚定 Diff）**。
 
 ```python
-# Listing 14：三级匹配搜索替换应用器（精确 → 忽略行尾空格 → 忽略缩进并重缩进）
+# Listing 14：三级匹配搜索替换应用器（精确 → 忽略行尾空格 → 忽略缩进并自动重缩进）
 def apply_search_replace(text: str, search: str, replace: str, replace_all: bool = False) -> Applied:
     lines = text.splitlines()
     old, new = search.splitlines(), replace.splitlines()
     if not old:
         raise EditError("search text is empty; quote the lines you want to replace")
+    # 依次尝试 3 级宽松度：0=完全精确、1=忽略行尾空格、2=忽略整体缩进差异
     for level in range(3):
         hits = find_block(lines, old, level)
         if not hits:
             continue
+        # 如果匹配到多处且没开 replace_all，直接拒绝并列出全部行号，让模型多抄几行上下文
         if len(hits) > 1 and not replace_all:
             where = ", ".join(str(h + 1) for h in hits)
             raise EditError(f"search text matches {len(hits)} places (lines {where}); "
                             "add surrounding lines to make it unique, or set replace_all")
+        # 从后往前替换（reversed），避免前面增删行把后面命中位置的索引搞乱
         for i in reversed(hits):
             block = new if level < 2 else reindent(new, old, lines[i:i + len(old)])
             lines = _splice(lines, i, len(old), block)
         return Applied(_join(lines, text.endswith("\n")), LEVEL_NAMES[level], len(hits))
+    # 三级都没找到：附上文件里最相近的代码片段，让模型照抄修正，绝不盲改
     raise EditError("search text not found in file.\n" + closest_region(lines, old))
 ```
 
 找不到时返回 `closest_region`（最相近代码块），免去模型盲猜。对于 Unified Diff，`apply_hunks` 用 `offset` 追踪前面 hunk 引起的行号偏移：
 
 ```python
-# Listing 15：Strict / Anchored 双模式 Diff 应用器
+# Listing 15：Strict（严格行号）/ Anchored（锚定模糊）双模式 Diff 应用器
 def apply_hunks(text: str, hunks: list[Hunk], strict: bool = False) -> Applied:
     lines = text.splitlines()
-    offset = 0
-    used: list[str] = []
+    offset = 0               # 追踪前面的补丁块增删行后，后面行号累计偏移了多少
+    used: list[str] = []     # 记录每个补丁块实际命中的匹配策略
     for k, h in enumerate(hunks, 1):
-        hint = h.old_start - 1 + offset
+        hint = h.old_start - 1 + offset  # 结合累计偏移量，算出预期的起始行索引
         if not h.old:
+            # 纯插入块（没有旧行）：直接插入到目标位置
             at = max(0, min(h.old_start + offset, len(lines)))
             lines = _splice(lines, at, 0, h.new)
             offset += len(h.new)
             continue
         if strict:
+            # 严格模式：必须在预期行号处一字不差，否则直接拒绝
             if lines[hint:hint + len(h.old)] != h.old:
                 raise EditError(f"hunk {k} does not match at line {h.old_start} (strict mode).\n"
                                 + closest_region(lines, h.old))
             at, level = hint, 0
         else:
+            # 锚定模式：行号只作参考，用内容全文件搜索，多处命中时挑离 hint 最近的那一处
             at = level = None
             for lvl in range(3):
                 hits = find_block(lines, h.old, lvl)
@@ -720,8 +740,10 @@ def apply_hunks(text: str, hunks: list[Hunk], strict: bool = False) -> Applied:
                     break
             if at is None:
                 raise EditError(f"hunk {k} context not found in file.\n" + closest_region(lines, h.old))
+        # 如果是第 2 级（忽略缩进命中），替换前先自动重缩进
         block = h.new if level < 2 else reindent(h.new, h.old, lines[at:at + len(h.old)])
         lines = _splice(lines, at, len(h.old), block)
+        # 更新累计行号偏移（新旧行数差 + 本次实际移动的距离）
         offset += len(h.new) - len(h.old) + (at - hint)
         used.append(LEVEL_NAMES[level] if at == hint else f"{LEVEL_NAMES[level]}, moved {at - hint:+d} lines")
     strategy = "; ".join(dict.fromkeys(used)) or "insert"
@@ -799,16 +821,16 @@ Anchored 模式与真实 `git apply` 在全部 400 个 Diff 上 100% 一致（�
 无法验证自己工作的 Agent 只是在瞎猜。`pytest`、`ruff`、`mypy` 各说各的方言，但回答的都是同一个问题：“哪里坏了、怎么坏的？”因此所有检查统一返回 `CheckResult`：
 
 ```python
-# Listing 19：所有检查工具共用的统一结果结构
+# Listing 19：所有检查工具（测试/Lint/类型检查/构建）共用的统一结果结构
 class CheckResult:
-    check: str           # "tests" | "lint" | "typecheck" | "build"
-    status: str          # "pass" | "fail" | "error" | "timeout" | "unavailable"
-    passed: int = 0
-    failed: int = 0
-    errors: int = 0
-    skipped: int = 0
-    diagnostics: list[Diagnostic] = field(default_factory=list)
-    details: str = ""    # 裁剪后的原始堆栈，用于上下文
+    check: str           # 检查类型："tests" | "lint" | "typecheck" | "build"
+    status: str          # 统一状态："pass" | "fail" | "error" | "timeout" | "unavailable"
+    passed: int = 0      # 通过数
+    failed: int = 0      # 失败数
+    errors: int = 0      # 报错数
+    skipped: int = 0     # 跳过数
+    diagnostics: list[Diagnostic] = field(default_factory=list)  # 结构化报错位置清单
+    details: str = ""    # 裁剪后的原始堆栈，用于上下文补充
     duration_s: float = 0.0
     command: str = ""
 
@@ -817,21 +839,25 @@ class CheckResult:
         return self.status == "pass"
 
     def render(self, max_diagnostics: int = 20) -> str:
+        # 1. 拼装首行摘要，例如：tests: FAIL (4 passed, 2 failed) in 1.32s
         counts = ", ".join(f"{v} {k}" for k, v in
                            (("passed", self.passed), ("failed", self.failed),
                             ("errors", self.errors), ("skipped", self.skipped)) if v)
         lines = [f"{self.check}: {self.status.upper()}" + (f" ({counts})" if counts else "")
                  + f" in {self.duration_s:.2f}s"]
+        # 2. 列出前 20 条精准诊断（文件:行号 [错误码] 说明）
         for d in self.diagnostics[:max_diagnostics]:
             loc = f"{d.file}:{d.line}" if d.line else d.file
             lines.append(f"  {loc} [{d.code}] {d.message}")
         if len(self.diagnostics) > max_diagnostics:
             lines.append(f"  ... {len(self.diagnostics) - max_diagnostics} more")
+        # 3. 附上精简后的失败堆栈细节
         if self.details:
             lines.append(self.details)
         return "\n".join(lines)
 
     def to_output(self) -> ToolOutput:
+        # 打包成标准 ToolOutput，kind="test" 方便事件日志识别并写入 TestResult 事件
         return ToolOutput(self.render(), is_error=not self.ok, kind="test", data=asdict(self))
 ```
 
@@ -845,10 +871,11 @@ class CheckResult:
 `parse_pytest` 从尾部总结行提取通过/失败数、从短报告提取失败位置，并**严格依据退出码判状态**（退出码 `1` 是测试失败，`5` 是未收集到任何测试——两者完全不同）：
 
 ```python
-# Listing 20：规范化 pytest 输出
+# Listing 20：把杂乱的 pytest 终端输出清洗成结构化 CheckResult
 def parse_pytest(res: ExecResult) -> CheckResult:
     out = res.stdout + "\n" + res.stderr
     r = CheckResult("tests", "pass", duration_s=res.duration_s, command=res.command)
+    # 1. 从输出最后 3 行提取通过/失败/报错/跳过计数
     tail = "\n".join(out.strip().splitlines()[-3:])
     for n, kind in _SUMMARY_RE.findall(tail):
         n = int(n)
@@ -856,6 +883,7 @@ def parse_pytest(res: ExecResult) -> CheckResult:
         elif kind == "failed": r.failed = n
         elif kind.startswith("error"): r.errors = n
         elif kind == "skipped": r.skipped = n
+    # 2. 提取每个失败测试对应的文件名与行号
     locations = {name: (f, int(ln)) for f, ln, name in _LOCATION_RE.findall(out)}
     for line in out.splitlines():
         m = _SHORT_RE.match(line.strip())
@@ -863,6 +891,7 @@ def parse_pytest(res: ExecResult) -> CheckResult:
             kind, file, test, msg = m.groups()
             lineno = locations.get((test or "").split("[")[0], (file, None))[1]
             r.diagnostics.append(Diagnostic(file, lineno, test or kind.lower(), msg or kind))
+    # 3. 严格依据进程退出码判定状态（0=通过，1=有用例失败，5=压根没找到测试）
     if res.timed_out: r.status = "timeout"
     elif res.exit_code == 0: r.status = "pass"
     elif res.exit_code == 1: r.status = "fail"
@@ -870,6 +899,7 @@ def parse_pytest(res: ExecResult) -> CheckResult:
         r.status = "error"
         r.details = "no tests were collected"
     else: r.status = "error"
+    # 4. 如果没通过，只截出 FAILURES 段落并限制在 60 行内，砍掉所有通过用例的噪音
     if r.status != "pass":
         r.details = r.details or truncate_output(_failure_section(out), max_lines=60).text
     return r
@@ -915,18 +945,23 @@ class Limits:
 `LocalSandbox` 清洗环境变量（绝不把 API Key/Token 泄露给模型写的命令，将 `HOME` 指向工作区），在 Linux 用 `unshare --net --map-root-user`、macOS 用 `sandbox-exec` 断网：
 
 ```python
-# Listing 22 & 23：环境清洗与 OS 级断网包装
+# Listing 22 & 23：环境清洗（防泄露 API Key）与操作系统级断网包装
     def env(self) -> dict[str, str]:
+        # 1. 白名单拷贝环境变量（只留 PATH 等安全项，把 OPENAI_API_KEY 等敏感变量全清掉）
         env = {k: os.environ[k] for k in _SAFE_ENV_KEYS if k in os.environ}
+        # 2. 把 HOME 重定向到工作区，并关闭 Python 缓存与输出缓冲
         env.update(HOME=str(self.workspace), PYTHONDONTWRITEBYTECODE="1", PYTHONUNBUFFERED="1")
         if not self.limits.network:
+            # 3. 断网兜底：把 HTTP 代理指向黑洞端口，防止常规 HTTP 请求连外网
             env.update(HTTP_PROXY="http://127.0.0.1:9", HTTPS_PROXY="http://127.0.0.1:9", NO_PROXY="")
         env.update(self.extra_env)
         return env
 
 def network_wrapper() -> list[str] | None:
+    # macOS 用系统自带 sandbox-exec 封禁网络
     if sys.platform == "darwin" and Path("/usr/bin/sandbox-exec").exists():
         return ["/usr/bin/sandbox-exec", "-p", _DENY_NETWORK_PROFILE]
+    # Linux 用 unshare --net 创建无网卡的隔离网络命名空间
     if sys.platform.startswith("linux") and shutil.which("unshare"):
         return ["unshare", "--net", "--map-root-user"]
     return None
@@ -947,27 +982,29 @@ secret.txt now says: overwritten
 每条命令都在一次性容器里运行，只挂载 `/workspace`：
 
 ```python
-# Listing 24：Docker 容器启动参数（每条 Flag 对应一项硬隔离）
+# Listing 24：Docker 容器启动参数（每条 Flag 都对应一道硬隔离防线）
     def docker_argv(self, command: str, cwd: str = ".", name: str | None = None) -> list[str]:
         lim = self.limits
         root = Path(self.workspace).resolve()
+        # 把宿主机工作目录映射为容器里的 /workspace/...
         workdir = PurePosixPath("/workspace") / self.resolve_cwd(cwd).relative_to(root)
         argv = ["docker", "run", "--rm", "-i",
-                "--name", name or f"{self.name_prefix}{uuid.uuid4().hex[:8]}",
-                "--user", f"{os.getuid()}:{os.getgid()}",
-                "--network", "bridge" if lim.network else "none",
-                "--cpus", str(self.cpus), "--pids-limit", str(self.pids_limit),
-                "--security-opt", "no-new-privileges", "--cap-drop", "ALL",
-                "-v", f"{root}:/workspace:rw", "-w", str(workdir),
+                "--name", name or f"{self.name_prefix}{uuid.uuid4().hex[:8]}",  # 固定容器名，超时方便 docker rm -f
+                "--user", f"{os.getuid()}:{os.getgid()}",      # 用宿主机当前用户跑，避免写出的文件变 root 权限
+                "--network", "bridge" if lim.network else "none",  # 默认彻底断网
+                "--cpus", str(self.cpus), "--pids-limit", str(self.pids_limit),  # 限 CPU 核数 + 防 Fork 炸弹
+                "--security-opt", "no-new-privileges", "--cap-drop", "ALL",      # 禁止提权 + 剥离全部内核特权
+                "-v", f"{root}:/workspace:rw", "-w", str(workdir),               # 只挂载项目目录，宿主机其余全不可见
                 "-e", "HOME=/workspace", "-e", "PYTHONDONTWRITEBYTECODE=1", "-e", "PYTHONUNBUFFERED=1"]
         for key, value in self.extra_env.items():
             argv += ["-e", f"{key}={value}"]
         if lim.memory_mb:
+            # memory 与 memory-swap 设成一样 = 禁止用 Swap 偷内存，超限立刻 OOM 终止
             argv += ["--memory", f"{lim.memory_mb}m", "--memory-swap", f"{lim.memory_mb}m"]
         if lim.file_size_mb:
-            argv += ["--ulimit", f"fsize={lim.file_size_mb * 2**20}"]
+            argv += ["--ulimit", f"fsize={lim.file_size_mb * 2**20}"]  # 限制单个文件最大体积
         if lim.open_files:
-            argv += ["--ulimit", f"nofile={lim.open_files}"]
+            argv += ["--ulimit", f"nofile={lim.open_files}"]           # 限制最大打开文件句柄数
         if lim.cpu_s:
             # 硬上限高于软上限，使 CPU 超时退出码为 152 (SIGXCPU)，不与 OOM 的 137 混淆
             argv += ["--ulimit", f"cpu={lim.cpu_s}:{lim.cpu_s + 5}"]
@@ -1010,34 +1047,38 @@ container start to exit, `true`, median of 10: 412 ms
 **目标**：按破坏力对每次操作分级，只在真正要紧时打扰人类。
 
 ```python
-# Listing 25 & 26：四级风险与 Shell 命令分类器
+# Listing 25 & 26：四级风险枚举与 Shell 命令分类器（宁可误报，绝不漏放高危命令）
 class Risk(IntEnum):
-    READ = 0
-    WORKSPACE_WRITE = 1
-    EXTERNAL = 2
-    DANGEROUS = 3
+    READ = 0              # 纯只读（如 ls、git status）
+    WORKSPACE_WRITE = 1   # 工作区内写入（如改文件、跑 pytest）
+    EXTERNAL = 2          # 越出本机/联网（如 pip install、git push、curl）
+    DANGEROUS = 3         # 高危毁灭性操作（如 rm -rf /、sudo、git push --force）
 
 def classify_command(command: str) -> Risk:
+    # 1. 优先匹配高危模式（DANGEROUS）
     for pattern in _DANGEROUS:
         if re.search(pattern, command): return Risk.DANGEROUS
+    # 2. 再匹配联网/装包/远程模式（EXTERNAL）
     for pattern in _EXTERNAL:
         if re.search(pattern, command): return Risk.EXTERNAL
-    # 重定向、拼接或命令替换能把只读变成写入，一律至少判为 WORKSPACE_WRITE
+    # 3. 含重定向(>)、连接符(;/&)、反引号或 $() 替换，都能把只读变写入，一律判 WORKSPACE_WRITE
     if re.search(r"[>;&`]|\$\(", command):
         return Risk.WORKSPACE_WRITE
+    # 4. 按管道符 "|" 拆开并用 shlex 分词；引号没闭合解析失败也按写入处理
     try:
         parts = [shlex.split(seg) for seg in command.split("|")]
     except ValueError:
         return Risk.WORKSPACE_WRITE
+    # 5. 检查管道里的每一段程序，必须全部在只读白名单里才算 READ
     for words in parts:
         if not words: return Risk.WORKSPACE_WRITE
         prog = words[0]
         if prog == "git" and len(words) > 1 and words[1] in _READ_ONLY_GIT:
-            continue
+            continue  # git status/diff/log 等只读子命令放行
         if prog == "find" and any(w in ("-delete", "-exec") for w in words):
-            return Risk.WORKSPACE_WRITE
+            return Risk.WORKSPACE_WRITE  # find 带 -delete/-exec 会改文件，不能算只读
         if prog not in _READ_ONLY_PROGRAMS:
-            return Risk.WORKSPACE_WRITE
+            return Risk.WORKSPACE_WRITE  # 未知程序一律默认算写入，绝不算只读
     return Risk.READ
 ```
 
@@ -1066,25 +1107,30 @@ DANGEROUS        echo 'rm -rf /'
 ```python
 # Listing 29 & 30：可插拔 Section 上下文构建器与轻量 Token 估算器
 class ContextBuilder:
-    instructions: str = DEFAULT_INSTRUCTIONS
-    sections: dict[str, Section] = field(default_factory=dict)
+    instructions: str = DEFAULT_INSTRUCTIONS          # 固定的基础系统指令
+    sections: dict[str, Section] = field(default_factory=dict)  # 动态插槽（如 repo_map、记忆区块）
 
     def add_section(self, name: str, fn: Section) -> None:
+        # 注册一个新区块函数，以后加“长期记忆”只需调这一行，不用改主循环
         self.sections[name] = fn
 
     def build(self, state: AgentState, history: list[Message], tools: list[dict]) -> Context:
+        # 1. 按顺序把各个命名区块渲染成文本
         parts: dict[str, str] = {"instructions": self.instructions}
         for name, fn in self.sections.items():
             text = fn(state)
             if text: parts[name] = text
-        parts["task"] = task_section(state)  # 放在系统消息末尾，紧贴对话历史
+        # 2. 把“当前任务 + 待办计划”放在系统提示词最末尾，紧贴对话历史，模型注意力最集中
+        parts["task"] = task_section(state)
         system = "\n\n".join(parts.values())
         history_dicts = [m.to_dict() for m in history]
+        # 3. 逐块统计 Token 开销，方便日志排查到底是谁吃光了上下文预算
         breakdown = {name: count_tokens(text) for name, text in parts.items()}
         breakdown["tools"] = count_tokens(dumps(tools))
         breakdown["history"] = count_message_tokens(history_dicts)
         return Context([{"role": "system", "content": system}] + history_dicts, tools, breakdown)
 
+# 零依赖轻量 Token 估算器：按单词和标点切分，长词按每 8 个字符多算 1 个 Token
 _PIECES = re.compile(r"\w+|[^\w\s]")
 def count_tokens(text: str) -> int:
     return sum(1 + len(p) // 8 for p in _PIECES.findall(text))
@@ -1132,16 +1178,21 @@ def count_tokens(text: str) -> int:
 借鉴 Aider 的 PageRank 思想做一跳简化打分：**跨文件引用次数 + 5 × 任务描述中提到的文件名/符号命中数**（Listing 34），按得分从高到低渲染函数与类签名，预算耗尽立即停止并附注 `[N more files not shown; use find_files or search]`（Listing 35）：
 
 ```python
-# Listing 34 & 35：按跨文件引用与任务焦点排序渲染 Repo Map
+# Listing 34 & 35：给项目里的每个文件打分排序（重要文件排前面，优先放进 Repo Map）
 def rank_files(idx: SymbolIndex, focus: str = "") -> list[tuple[str, float]]:
+    # 1. 把用户任务描述拆成小写关键词集合（例如 {"median", "stats"}）
     words = set(re.findall(r"\w+", focus.lower()))
     scores: dict[str, float] = {}
     for path, fs in idx.files.items():
+        # 2. 收集本文件定义的所有函数名/类名
         defined = {s.name.split(".")[-1] for s in fs.symbols}
+        # 3. 跨文件引用分：别的项目文件引用本文件符号的次数越多，说明它越核心
         refs = sum(len(defined & other.names_used) for p, other in idx.files.items() if p != path)
+        # 4. 任务焦点加权（×5）：如果文件名或里面的函数名刚好在用户任务里提到过，直接大幅加分
         stem_hits = sum(w in words for w in re.findall(r"\w+", Path(path).stem.lower()))
         named = sum(n.lower() in words for n in defined)
         scores[path] = refs + 5 * (named + stem_hits)
+    # 5. 按总分从高到低排序（同分按路径字母序保持稳定）
     return sorted(scores.items(), key=lambda kv: (-kv[1], kv[0]))
 ```
 
@@ -1166,24 +1217,28 @@ def rank_files(idx: SymbolIndex, focus: str = "") -> list[tuple[str, float]]:
 计划存放在 `AgentState` 中而非聊天历史里，每轮由 `ContextBuilder` 渲染进 System Message。`update_plan` 每次整表替换，并强制校验格式与**同一时刻最多只有一项 `[>]` 进行中**：
 
 ```python
-# Listing 36：带单任务进行中约束的 Plan 状态
+# Listing 36：带“单任务进行中”约束的待办计划（Plan），独立存在状态里不怕被压缩掉
 class Plan:
     steps: list[PlanStep] = field(default_factory=list)
 
     def render(self) -> str:
+        # 渲染成文本清单给模型看，例如 "[x] 复现失败\n[>] 修复 bug"
         return "\n".join(f"{SYMBOL[s.status]} {s.title}" for s in self.steps) or "(no plan yet)"
 
     @property
     def current(self) -> PlanStep | None:
+        # 返回当前正在执行的那一项（status == "in_progress"）
         return next((s for s in self.steps if s.status == "in_progress"), None)
 
     def set_from_lines(self, lines: list[str]) -> None:
         steps = []
         for raw in lines:
+            # 1. 强校验格式：每条必须以 [ ]未开始 / [>]进行中 / [x]已完成 / [-]已取消 开头
             m = re.match(r"^\s*(\[[ >x\-]\])\s*(.+)$", raw)
             if not m:
                 raise ToolError(f"plan item {raw!r} must start with [ ], [>], [x] or [-]")
             steps.append(PlanStep(m.group(2).strip(), MARKS[m.group(1)]))
+        # 2. 硬约束：同一时间最多只能有 1 项是 [>] 进行中，防止模型把所有任务全标成进行中
         if sum(s.status == "in_progress" for s in steps) > 1:
             raise ToolError("at most one plan item can be in progress ([>])")
         self.steps = steps
@@ -1197,25 +1252,28 @@ class Plan:
 **目标**：建立只追加 JSONL 日志文件，崩溃最多丢一行，且能 100% 无损重建聊天历史。
 
 ```python
-# Listing 37：只追加 JSONL 事件日志（支持订阅者，Tracing 和 Memory 都挂在这里）
+# Listing 37：只追加 JSONL 事件日志（每发生一件事立刻写一行，支持订阅者扩展）
 class EventLog:
     def __init__(self, path: str | Path | None = None):
         self.path = Path(path) if path else None
-        self.events: list[Event] = []
-        self.subscribers: list[Callable[[Event], None]] = []
-        self._t0 = time.monotonic()
+        self.events: list[Event] = []                       # 内存中的完整事件列表
+        self.subscribers: list[Callable[[Event], None]] = [] # 订阅者列表（Tracing、Memory 挂这里）
+        self._t0 = time.monotonic()                         # 记录启动基准时间，用来算相对耗时
         if self.path:
             self.path.parent.mkdir(parents=True, exist_ok=True)
-            self.path.write_text("")
+            self.path.write_text("")                        # 初始化清空目标 JSONL 文件
 
     def append(self, type: str, step: int, **data: Any) -> Event:
         if type not in EVENT_TYPES:
             raise ValueError(f"unknown event type {type!r}")
+        # 1. 构造带递增序号 seq 和相对时间戳的事件对象
         ev = Event(len(self.events), step, round(time.monotonic() - self._t0, 4), type, data)
         self.events.append(ev)
+        # 2. 以追加模式（"a"）立刻落盘一行 JSON，即使程序突然崩溃最多只丢最后一行
         if self.path:
             with self.path.open("a") as f:
                 f.write(json.dumps(asdict(ev), ensure_ascii=False) + "\n")
+        # 3. 实时通知所有订阅者（例如监控面板或长期记忆模块）
         for fn in self.subscribers:
             fn(ev)
         return ev
@@ -1393,16 +1451,18 @@ def restore_checkpoint(root: Path, sha: str) -> list[str]:
 **目标**：跑坏后立刻回答：调了几次模型、花了多少 Token、哪个工具慢、重试了几次。
 
 ```python
-# Listing 44：基于上下文管理器的 Span 计时器
+# Listing 44：基于上下文管理器（with tracer.span(...)）的轻量耗时计时器
     def span(self, kind: str, name: str, step: int) -> Iterator[Span]:
         s = Span(kind, name, step)
-        t0 = time.perf_counter()
+        t0 = time.perf_counter()     # 1. 进入 with 代码块前记下高精度起始时间
         try:
-            yield s
+            yield s                  # 2. 把控制权交出去，执行 with 里的模型调用或工具调用
         except Exception as e:
+            # 3. 如果中间抛异常了，把失败状态和错因记下来，再原样把异常抛出去
             s.ok, s.error = False, f"{type(e).__name__}: {e}"
             raise
         finally:
+            # 4. 无论成功还是报错，finally 一定会执行：算出总耗时并归档
             s.duration_s = time.perf_counter() - t0
             self.spans.append(s)
 ```
