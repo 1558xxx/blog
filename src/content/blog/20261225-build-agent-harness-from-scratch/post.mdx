@@ -1,0 +1,521 @@
+---
+title: '【译】用 Python 从零构建一个 Agent Harness'
+description: '全文翻译 Anirudh Srinivasan 实战教程《Build an Agent Harness From Scratch in Python》：从 8 行极简循环起步，逐一攻克工具 Schema、进程组超时、编辑格式、Docker 沙箱、权限层、上下文压缩与 Git 检查点等 19 个核心模块。'
+publishDate: 2026-12-25
+tocDepth: 2
+tags:
+  - agent
+  - harness
+  - python
+  - 译文
+  - 工程实践
+draft: false
+comment: true
+---
+
+import { Collapse } from 'astro-pure/user'
+import TldrCard from '@/components/blog/TldrCard.astro'
+
+<TldrCard label='翻译说明与项目概览'>
+  - **原文标题**：*Build an Agent Harness From Scratch in Python* · **原作者**：Anirudh Srinivasan
+  - **原文地址**：[srini-anirudh.github.io/blogs/build-an-agent-harness-from-scratch](https://srini-anirudh.github.io/blogs/build-an-agent-harness-from-scratch/)
+  - **配套开源代码**：[blog-coding-tutorials/c10-agent-harness (GitHub)](https://github.com/srini-anirudh/blog-coding-tutorials/tree/main/c10-agent-harness)（纯 Python 标准库实现，约 3,300 行，178 个 pytest 用例，无需 GPU）
+  - **版权说明**：本文为个人学习整理的中文完整译文，非原创，版权归原作者所有。文内所有章节跳转与延伸链接均已保留并修正为可访问地址。
+</TldrCard>
+
+语言模型能写出一个工具调用。但在它能够**自主修复一个失败的测试且不搞坏任何东西**之前，外围还需要存在什么代码？这些额外的代码就是 **Harness（外壳/运行时框架）**。
+
+本教程从一段 8 行极简循环开始，亲眼看它如何崩掉，然后**针对每一种失败补上一块积木**，直到这个 Agent 能自己定位 Bug、修改代码、跑测试、看到报错再修复、并交出可回放的工作记录。
+
+### 目录快速跳转
+
+- [00｜总览与环境准备](#the-plan) · [01｜8 行极简循环](#step-01) · [02｜从函数签名生成 Schema](#step-02) · [03｜解析与校验工具调用](#step-03)
+- [04｜文件系统工具](#step-04) · [05｜Shell 工具与进程组](#step-05) · [06｜编辑格式与应用器](#step-06) · [07｜验证工具](#step-07)
+- [08｜双后端沙箱（本地与 Docker）](#step-08) · [09｜权限分级层](#step-09) · [10｜上下文构建器](#step-10) · [11｜仓库检索](#step-11)
+- [12｜仓库地图（Repo Map）](#step-12) · [13｜计划状态（Planning）](#step-13) · [14｜JSONL 事件日志与回放](#step-14) · [15｜上下文压缩](#step-15)
+- [16｜超大输出截断与错误抢救](#step-16) · [17｜Git 无痕检查点](#step-17) · [18｜调用追踪（Tracing）](#step-18) · [19｜完整 Agent 组装](#step-19)
+- [20｜极简循环 vs. 完整 Agent 对比](#comparison) · [21｜一键复现全部实验](#run-everything) · [22｜课后练习与总结](#exercises) · [23｜参考文献](#references)
+
+---
+
+<span id='the-plan'></span>
+## 00｜总览与环境准备
+
+我们的路线很直接：先写最简单的版本 → 跑起来看它崩 → 补上解决该故障的模块。8 行循环最终演进为约 3,300 行模块化 Python 代码（核心 Harness 零第三方依赖，只需 Python 3.10+、`git`、`pytest`，Docker 可选）。配套理论篇见原作者的 [Inside an AI Agent Harness](https://srini-anirudh.github.io/blogs/inside-an-ai-agent-harness/)。
+
+为了保证每次实验 100% 可复现，前面大部分步骤用 `ScriptedModel`（按预设脚本回复），但**所有工具、测试、编辑和权限检查全都真实运行**；[Step 19](#step-19) 会接入真实模型。
+
+```bash
+git clone https://github.com/srini-anirudh/blog-coding-tutorials.git
+cd blog-coding-tutorials
+python -m venv .venv && .venv/bin/pip install -e ".[dev]"
+```
+
+<Collapse title='深度展开：最终目录结构与轻量安装说明'>
+
+如果只跑本教程（不含 Step 19 的本地大模型），只需 `.venv/bin/pip install pytest` 即可。完整包结构 `c10-agent-harness/harness/` 包含：
+- `loop_minimal.py`（Step 1）、`messages.py`（Step 1）、`tools.py`（Step 2）、`parsing.py`（Step 3）
+- `fs_tools.py`（Step 4）、`shell.py` & `sandbox.py`（Steps 5, 8）、`editing.py`（Step 6）、`verify.py`（Step 7）
+- `permissions.py`（Step 9）、`context.py` & `tokens.py`（Step 10）、`search.py`（Step 11）、`repomap.py`（Step 12）
+- `planning.py`（Step 13）、`events.py` & `replay.py`（Step 14）、`compaction.py`（Step 15）、`truncation.py`（Step 16）
+- `git_tools.py`（Step 17）、`tracing.py`（Step 18）、`agent.py` & `toolset.py` & `models/`（Step 19）
+
+</Collapse>
+
+---
+
+<span id='step-01'></span>
+## Step 01｜8 行极简循环
+
+**目标**：用 8 行写出一个 Agent，并列出它崩掉的三种方式。
+
+Agent 本质上就是一个循环：调用模型 → 如果它请求工具就执行并追加结果再调一次 → 否则停止。
+
+```python
+def run_minimal(model, tools: dict[str, Callable[..., str]], task: str) -> list[dict]:
+    context = [{"role": "user", "content": task}]
+    while True:
+        response = model.complete(context, tools=[])
+        context.append(response.to_message().to_dict())
+        if response.final:
+            break
+        for call in response.tool_calls:
+            result = tools[call.name](**call.arguments)
+            context.append({"role": "tool", "tool_call_id": call.id, "content": str(result)})
+    return context
+```
+
+停止条件 `final` 必须注意一个细节：**带解析错误的回复不算结束**（`return not self.tool_calls and not self.parse_errors`）。运行 `scripts/minimal_loop.py`，正常 4 轮对话（`user → assistant → tool → assistant`）之后，这个极简循环立刻遭遇 **3 种崩溃**：
+
+1. **故障 1（不存在的工具名）**：整场运行直接 `KeyError: 'multiply'` 崩掉；
+2. **故障 2（参数对不上函数签名）**：整场运行直接 `TypeError: missing 1 required positional argument: 'b'` 崩掉；
+3. **故障 3（畸形 JSON，比如多了个尾逗号）**：最致命的静默死循环——没执行任何工具、也没把错误告诉模型，循环空转直到把钱烧光。
+
+> **本步核心教训**：这三种故障都是模型完全可以自己修正的事实，但极简循环**把所有报错都吞掉了，一条都没送回给模型**。
+
+---
+
+<span id='step-02'></span>
+## Step 02｜从函数签名自动生成 Tool Schema
+
+**目标**：Python 函数只写一遍，自动生成模型可读的 JSON Schema，永不漂移。
+
+手写 JSON Schema 很快就会和真实函数签名脱节。我们通过反射 `inspect.signature` + `typing.get_type_hints` + docstring 解析自动生成：
+- **`ToolContext` 参数自动跳过**（由 Harness 注入工作区和沙箱，对模型完全隐身）；
+- 无默认值的参数进 `required`，默认 `None` 的参数视为可选；
+- `Enum` / `Literal` 自动转为 `enum`，`Optional[X]` 提取非空类型，遇到不支持的类型在导入期就报错。
+
+```python
+def build_tool(fn: Callable[..., Any], name: str | None = None,
+               risk: Risk | Callable[[dict], Risk] = Risk.READ) -> Tool:
+    """Inspect `fn` and build its Tool, including the JSON schema."""
+    hints = typing.get_type_hints(fn)
+    summary, param_docs = parse_docstring(fn.__doc__)
+    props: dict[str, Any] = {}
+    required: list[str] = []
+    context_param = None
+    for pname, p in inspect.signature(fn).parameters.items():
+        hint = hints.get(pname, str)
+        if hint is ToolContext:
+            context_param = pname
+            continue
+        prop = type_to_schema(hint)
+        if pname in param_docs:
+            prop["description"] = param_docs[pname]
+        if p.default is inspect.Parameter.empty:
+            required.append(pname)
+        elif p.default is not None:
+            prop["default"] = p.default.value if isinstance(p.default, enum.Enum) else p.default
+        props[pname] = prop
+    params = {"type": "object", "properties": props, "required": required,
+              "additionalProperties": False}
+    return Tool(name or fn.__name__, fn, summary, params, risk, context_param)
+```
+
+### 实测：每个工具在每一轮都要付 Token 税
+
+用真实分词器（`Qwen2.5-0.5B-Instruct`）实测三种工具预设的 Prompt 成本：
+
+| 预设 | 工具数 | 估算 Token | 真实分词器 Token | 说明 |
+| :--- | :---: | :---: | :---: | :--- |
+| `full` | 20 | 3,160 | **1,676** | 模型还没读任务，光 20 个工具就花掉 1,676 Token |
+| `small-model` | 5 | 998 | **537** | 小模型专用精简预设 |
+| `minimal` | 4 | 834 | **453** | 最小集 |
+
+> **核心观点**：工具集合是一个**每轮都要重复付费**的架构决策，小模型必须给小预设。
+
+---
+
+<span id='step-03'></span>
+## Step 03｜解析与校验工具调用
+
+**目标**：把 [Step 01](#step-01) 的三种崩溃全部变成**模型能读懂并自行纠错的提示消息**。
+
+拆成独立两步：**解析（Parsing）** 负责把 `<tool_call>{...}</tool_call>` 文本转成 `ToolCall`，宽容处理真实模型常犯的小失误（如把 `arguments` 写成 `parameters`，或把参数二次序列化成了字符串），出错时绝不抛异常而是返回带字符位置的报错；**校验（Validation）** 一次性报告所有字段问题（缺必填项、多余参数、类型错误，并默认把 `"12"` 强制转为整数 `12`），让模型**一轮改完**而不是来回拉扯。
+
+```python
+    def execute(self, call: ToolCall, ctx: ToolContext | None = None) -> ToolOutput:
+        """Run a validated call. Exceptions become error outputs, never crashes."""
+        t = self._tools[call.name]
+        kwargs = dict(call.arguments)
+        if t.context_param:
+            kwargs[t.context_param] = ctx
+        try:
+            out = t.fn(**kwargs)
+        except ToolError as e:
+            return ToolOutput(f"Error: {e}", is_error=True)
+        except Exception as e:
+            return ToolOutput(f"Error: {type(e).__name__}: {e}", is_error=True)
+        return out if isinstance(out, ToolOutput) else ToolOutput(str(out))
+```
+
+- 拼错工具名（如 `read_flie`）时，报错直接列出所有合法工具名；
+- 工具内部抛出的任何异常都转成 `ToolOutput(..., is_error=True)`；
+- 连续 4 次协议解析失败才强制终止（`status="protocol_errors"`），彻底堵死死循环。
+
+---
+
+<span id='step-04'></span>
+## Step 04｜文件系统工具：路径越界与“先读后写”
+
+**目标**：实现读、列、写（搜索见 [Step 11](#step-11)，补丁见 [Step 06](#step-06)），并守住两条铁律。
+
+1. **路径必须锁在工作区内**：先 `resolve()` 解析软链接，再判断 `is_relative_to(root)`，连指向工作区外的符号链接一并拦截。
+2. **先读后写（Read-before-write）**：模型总爱凭记忆改代码。`FileTracker` 记录模型最近一次读到的文件内容哈希；若从未读过或磁盘上已被外部修改，拒绝编辑并提示“请先重读文件”。
+
+```python
+class FileTracker:
+    """Remembers the content hash of every file the model has seen."""
+    seen: dict[str, str] = field(default_factory=dict)
+
+    def mark_read(self, path: Path, text: str) -> None:
+        self.seen[str(path)] = digest(text)
+
+    def check_fresh(self, path: Path) -> None:
+        if not path.exists():
+            return  # 创建新文件无需先读
+        key = str(path)
+        if key not in self.seen:
+            raise ToolError(f"read {path.name} before editing it")
+        if self.seen[key] != digest(path.read_text()):
+            raise ToolError(f"{path.name} changed since you last read it; read it again before editing")
+```
+
+`read_file` 返回带行号的文本（默认最多 400 行并提示总行数），调用它即获得编辑该文件的权限。注意：路径校验只保护文件工具，管不住 Shell 命令（见 [Step 08](#step-08)）。
+
+---
+
+<span id='step-05'></span>
+## Step 05｜Shell 工具与进程组
+
+**目标**：执行命令并返回退出码、stdout、stderr，且**超时必须把后台子进程一窝端**。
+
+直接用 `subprocess.run(..., timeout=60)` 有两个隐藏大坑：
+1. **超时杀不干净**：Python 只杀直接启动的 Shell，后台子进程（如 `sleep 30 &` 或测试服务器）继续活着成孤儿进程；
+2. **正常退出也被挂死**：主进程退出了，但后台子进程还占着 stdout 管道，导致 `subprocess.run()` 死等。
+
+**解法**：每条命令启动独立会话（`start_new_session=True`），让子进程成为**进程组组长（`pgid = proc.pid`）**；超时、超内存或命令结束后，用 `kill_group(pgid)` 向整个进程组发 `SIGTERM`（给 0.5 秒宽限刷输出）再发 `SIGKILL`。
+
+同时，输出流用 `_Capture` 做**恒定内存首尾截留**（每个流最多保留前 500 KB + 后 500 KB，丢弃中间并准确计数总字节数），防止失控日志撑爆内存。
+
+```mermaid
+flowchart LR
+    P["<b>Popen(start_new_session=True)</b><br/>创建独立进程组 pgid"] --> W["<b>轮询监控</b><br/>时钟超时 + 每 0.25s 查组 RSS 内存"]
+    W -->|"超时 / 结束"| K["<b>kill_group(pgid)</b><br/>SIGTERM → 0.5s 宽限 → SIGKILL"]
+    K --> C["<b>_Capture 恒定内存</b><br/>保留首尾 1MB + 统计总字节"]
+    style K stroke:#ef4444,stroke-width:1.8px
+```
+
+---
+
+<span id='step-06'></span>
+## Step 06｜编辑格式与应用器（7 种失误实测）
+
+**目标**：量化对比 4 种编辑格式在模型犯错时的表现，选出**绝不静默损坏文件**的默认格式。
+
+代码编辑有 4 种主流格式：**整文件重写（Whole file）**、**搜索替换（Search/replace）**、**严格 Diff（Strict diff）**、**锚定 Diff（Anchored diff，行号仅作提示）**。我们的 `apply_search_replace` 做三级匹配（精确 → 忽略行尾空格 → 忽略缩进并统一平移重缩进），不唯一就拒绝，找不到就返回最相近代码段帮模型定位。
+
+在 20 个真实 Python 文件上，对 7 种常见模型失误各跑 200 次（共 1,400 次）实测：
+
+| 编辑格式 | 单次平均 Token | 成功（/1400） | 明确拒绝（/1400） | **静默损坏（/1400）** | 过时行号 | 引用过短 |
+| :--- | :---: | :---: | :---: | :---: | :--- | :--- |
+| **Whole file** | 1,667 | 800 | 0 | **600** | 直接覆盖 | 不受影响 |
+| **Search/replace** | **77** | 877 | 523 | **0** | 不受影响 | 拒绝 |
+| **Strict diff** | 118 | 625 | 775 | **0** | 拒绝 | 不受影响 |
+| **Anchored diff** | 122 | **1,036** | 364 | **0** | 不受影响 | 不受影响 |
+
+> **核心观点**：**一次明确拒绝只浪费一轮对话；一次静默损坏会一直潜伏到有人发现为止。** 整文件重写从不拒绝所以毁掉 600 次；Search/replace 成本只有整文件重写的 1/20 且零损坏，因此作为默认工具，多处修改配 `apply_patch`（Anchored diff，且与真实 `git apply` 在 400 次对比中 100% 一致）。
+
+<Collapse title='踩坑复盘：重缩进里的“隐形损坏”Bug'>
+
+第一版 `reindent` 只对以 `src` 缩进开头的行做平移，结果遇到比首行更浅的下一行（如 `if` 块外面的 `z = 2`）时保持了错误深度，把它硬生生塞进了 `if` 块里——**语法完全合法但逻辑被静默篡改**，导致 Search/replace 出现 66 次静默损坏！修复为“所有非空行统一平移相同缩进差，负缩进直接报错”后，静默损坏归零。结论：**宽容匹配正是损坏潜入的地方，每条容错逻辑都必须配单元测试**。
+
+</Collapse>
+
+---
+
+<span id='step-07'></span>
+## Step 07｜验证工具：把测试、Lint、类型检查统一成一种结构
+
+**目标**：让 `pytest`、`ruff`、`mypy`、`compileall` 全部返回同一种结构 `CheckResult`。
+
+没有验证能力的 Agent 只是在瞎猜。统一数据结构 `CheckResult`（包含 `status`: `pass / fail / error / timeout / unavailable`、通过/失败计数、前 20 条精准定位 `file:line [code] message`、以及裁剪后的失败堆栈）：
+- **用退出码判状态，不用文本猜**：`pytest` 退出码 `0`=通过、`1`=测试失败、`5`=未收集到测试（这是不同问题！）、缺少工具报 `unavailable` 而非失败；
+- 砍掉所有通过的测试噪音，只把失败文件和断言行置顶，同时作为结构化 `TestResult` 事件记入日志。
+
+---
+
+<span id='step-08'></span>
+## Step 08｜沙箱：本地护栏 vs. Docker 真隔离
+
+**目标**：用同一套 `Limits` 接口封装两种后端（`LocalSandbox` 与 `DockerSandbox`）。
+
+`LocalSandbox` 清洗环境变量（绝不泄露 API Key，`HOME` 指向工作区）、加 `RLIMIT` 资源限制，并在 Linux 用 `unshare --net` / macOS 用 `sandbox-exec` 断网。**但它不是安全边界**——实测 `cat ../secret.txt` 和 `echo overwritten > ../secret.txt` 在本地沙箱下依然可以读写工作区外文件！
+
+真正隔离靠 `DockerSandbox`：每次命令起一个一次性容器（`--rm --network none --cap-drop ALL --security-opt no-new-privileges --pids-limit --memory --cpus --user host_uid:host_gid`），仅挂载 `-v workspace:/workspace:rw`（必须带 `--user`，否则 `--cap-drop ALL` 下容器 root 反而读不了 700 权限目录）。
+
+| 对比维度 | `LocalSandbox` | `DockerSandbox` |
+| :--- | :--- | :--- |
+| **工作区隔离** | 同用户同内核，Shell 可访问外部路径 | 仅挂载 `/workspace`，宿主机其他目录不可见 |
+| **网络禁用** | `unshare --net` / `sandbox-exec` + 假代理 | `--network none`（实测 `Network is unreachable`） |
+| **资源限制** | `RLIMIT` + `ps` 看门狗 | cgroup v2 硬限（内存 OOM 退出码 137、CPU 退出码 152） |
+| **单条 `true` 开销** | **13.2 ms**（断网）/ 5.7 ms | **412 ms**（跑测试无感，高频短 `grep` 有感） |
+
+---
+
+<span id='step-09'></span>
+## Step 09｜权限分级层
+
+**目标**：按破坏力给动作分级，只在真正重要时打扰人类。
+
+定义四级风险 `IntEnum`：`READ (0) < WORKSPACE_WRITE (1) < EXTERNAL (2) < DANGEROUS (3)`。普通工具风险固定，Shell 命令由 `classify_command` 实时分类：先查高危与外网模式；含重定向/管道拼接一律至少算 `WORKSPACE_WRITE`；未知命令绝不放行成 `READ`。
+
+策略 `PermissionPolicy` 三段式把关：`<= auto_approve` 自动放行、中间找人工审批、`> deny_above` 硬拒绝（连人工也不能绕过）。拒绝后不是崩掉，而是作为一条观察消息告诉模型“权限被拒，换种方式”，同时记入 `Approval` 审计事件。
+
+> **核心观点**：字符串分类器防不住 `python -c "shutil.rmtree('/')"`，也会误伤 `grep sudo notes.txt`。**权限分类过滤意外，只有沙箱才能限制真正破坏——两者缺一不可。**
+
+---
+
+<span id='step-10'></span>
+## Step 10｜上下文构建器（Context Builder）
+
+**目标**：把每轮 Prompt 拆成独立命名的区块，精准统计每块占了多少 Token。
+
+Prompt 里不同部分的变化频率截然不同：`instructions`（固定）、`repo`（编辑后 `git status` 变）、`task`（计划与步数变）、`tools`（一轮运行内不变）、`history`（每轮增长）。因此系统消息每轮从可插拔的 `Section` 函数重新拼装（后续加 Memory 无需改主循环），只有历史不断追加。
+
+```python
+_PIECES = re.compile(r"\w+|[^\w\s]")
+def count_tokens(text: str) -> int:
+    return sum(1 + len(p) // 8 for p in _PIECES.findall(text))
+```
+
+Demo 首轮的 Token 构成：`instructions` 100 + `repo` 156 + `task` 18 + `tools` 3,160（真实约 1,676）+ `history` 7。工具 Schema 是最大头，每轮增长的只有历史。
+
+---
+
+<span id='step-11'></span>
+## Step 11｜仓库检索（Text / Files / Symbols）
+
+**目标**：不读全库，按需精准查文本、查文件、查符号定义与引用。
+
+先写一个慢但绝对正确的纯 Python 参考实现 `search_python`，再按机器环境择优调用 `ripgrep → git grep → python`（并拿测试确保快后端与参考实现结果 100% 一致）。同时利用 Python 标准库 `ast` 构建 `SymbolIndex`，一步查出函数定义位置及被哪些文件引用（在 506 个文件 / 40,868 行代码上：`git grep` 72.1 ms，符号索引构建 666.5 ms，定义查找仅 **0.38 ms**）。
+
+---
+
+<span id='step-12'></span>
+## Step 12｜仓库地图（Repository Map）
+
+**目标**：用几百到两千 Token 展示整个代码库的骨架。
+
+搜索需要模型知道搜什么，而 Repo Map 先让模型看清全局。借鉴 Aider 的 PageRank 思路做简化打分：`文件得分 = 跨文件引用次数 + 5 × 任务关键词命中数`，按分从高到低渲染函数/类签名，花光 Token 预算立刻停止并在末尾注明“还有 N 个文件未展示”。
+
+在 506 个 Python 文件上的实测对比：
+
+| 喂给模型的内容 | 估算 Token |
+| :--- | :---: |
+| 全部源码 | 507,771 |
+| 不限预算的全量地图 | 62,579 |
+| 仅文件名列表 | 6,002 |
+| **预算 2,048 的排序地图** | **2,059**（仅文件名列表的 1/3，却带最核心代码签名） |
+
+---
+
+<span id='step-13'></span>
+## Step 13｜计划状态（Planning State）
+
+**目标**：让模型维护一份不会随历史滚走或被压缩掉的待办清单。
+
+如果计划只写在对话历史里，几十轮后就会被上下文压缩洗掉。因此 `Plan` 存在 `AgentState` 中，每轮重新渲染进 System Message。`update_plan` 每次整表替换，并强制校验**同一时刻最多只有一项 `[>]` 进行中**，防止模型把所有步骤全标成进行中。
+
+---
+
+<span id='step-14'></span>
+## Step 14｜只追加 JSONL 事件日志与回放
+
+**目标**：把每一步写成一行 JSON，崩溃最多丢一行，且能从日志无损重建聊天历史。
+
+`EventLog` 采用只追加（append-only）模式记录 `UserMessage / ModelResponse / ToolCall / ToolResult / Patch / TestResult / Approval / Compaction / Checkpoint / Error / Final`，同时支持订阅者（Tracing、Memory 都挂在这里）。
+
+最关键的不变量：**`log.to_messages() == live_history`**——按序重放所有事件与 `Compaction` 切割点后，还原出的消息列表与实时运行完全一致。配合 `python -m harness.replay` 可随时回放任意历史记录。
+
+---
+
+<span id='step-15'></span>
+## Step 15｜上下文压缩（Context Compaction）
+
+**目标**：把总 Token 成本从平方级压回线性，同时保留最难重新发现的失败信息。
+
+每轮重发全量历史，总 Token 随步数呈 $O(N^2)$ 暴涨（80 步翻倍到 160 步，总消耗涨 3.9 倍）。压缩策略：
+- **确定性抽取摘要（不调模型）**：每条工具调用压成 1 行，记录改过的文件，**逐字保留最近失败报错的前几行**；
+- **永远不拆散调用与结果配对**，且压缩目标留出余量（`budget * compact_to`），避免下一轮立刻再次触发压缩。
+
+| 步数 | 预算 | 峰值 Prompt | 累计 Token | 压缩次数 | 节省比例 |
+| :---: | :---: | :---: | :---: | :---: | :---: |
+| 40 | 无预算 | 14,201 | 296,061 | 0 | 0% |
+| 40 | 4,000 | 3,998 | 106,443 | 5 | **64%** |
+| 160 | 无预算 | 56,081 | 4,533,921 | 0 | 0% |
+| 160 | 4,000 | 3,998 | 488,127 | 31 | **89%** |
+
+> **关键边界**：预算只在**摘要本身还塞得下预算**时生效。每条调用摘要约 12 Token，预算 4,000 大约在 280 步后摘要自身就会撑破预算，此后每轮都被迫压缩，增长再度反弹。
+
+---
+
+<span id='step-16'></span>
+## Step 16｜超大输出截断与错误抢救
+
+**目标**：把 20,000 行测试日志压成 ~90 行，同时把藏在中间的失败断言救出来。
+
+在 20,000 行日志中随机放置 1 条失败断言，测试 200 次：
+
+| 截断策略 | 展示 Token | 展示行数 | 失败断言保留率 |
+| :--- | :---: | :---: | :---: |
+| 不截断 | 299,999 | 20,000 | 100.0% |
+| 仅留头部（Head） | 1,808 | 121 | 0.5% |
+| 仅留尾部（Tail） | 1,800 | 120 | 0.0% |
+| 留头 + 留尾 | 1,222 | 82 | 0.0% |
+| **头 + 尾 + 错误行抢救（Rescue）** | **1,292** | **87** | **100.0%** |
+
+`truncate_output` 扫描中间匹配 `ERROR_PATTERNS` 的行并连带前后各 1 行救出，同时把完整日志落盘到 `.harness/outputs/` 供模型按需 `read_file`。**但要注意两个真实边界**：① 若前面涌出 200 条 `FAILED` 耗光了 30 行抢救预算，后面的断言仍会丢失；② [Step 05](#step-05) 的 1 MB 进程捕获在截断之前执行，超过 2 MB 的日志在到达截断前中间字节就已丢弃，落盘文件首行必须诚实注明 `incomplete`。
+
+---
+
+<span id='step-17'></span>
+## Step 17｜Git 无痕检查点（Checkpoints）
+
+**目标**：让 Agent 随时存档回滚，但**绝不动用户的 `HEAD`、分支和暂存区**。
+
+用临时环境变量 `GIT_INDEX_FILE` 指向临时索引 → `git add -A` → `git write-tree` → `git commit-tree` 生成独立提交对象 → 挂在私有引用 `refs/harness/checkpoints/000` 下防 GC。回滚时先删掉检查点之后新建的未跟踪文件，再 `git restore --source=<sha> --worktree -- .`。每次运行开头自动打一个检查点，兜底最坏情况。
+
+---
+
+<span id='step-18'></span>
+## Step 18｜调用追踪（Tracing）
+
+**目标**：跑坏之后立刻回答：调了几次模型？花了多少 Token？哪个工具最慢？
+
+用上下文管理器 `tracer.span(kind, name, step)` 包住每次模型与工具调用，在 `finally` 里记录耗时与成功状态。基准测试跑 200 步空操作仅耗时 0.223 秒——**Harness 本身每步开销只有 1.11 毫秒**，而 CPU 上一次真实模型调用要 6.7 秒。**慢的永远是模型或测试套件，不是循环本身，Trace 一眼就能分清。**
+
+---
+
+<span id='step-19'></span>
+## Step 19｜完整 Agent 组装与真实模型实测
+
+把前面 18 步全部装进 `Agent.run(task)`：它的骨架依然是 [Step 01](#step-01) 那 8 行，多出来的全都是护栏——4 种退出状态（`done`、`max_steps`、`protocol_errors`、`model_error`）和瞬态错误退避重试。
+
+- **脚本 Demo（`demo_fix_test.py`）**：故意犯 3 个错（第 2 步尝试违禁 `pip install`、第 4 步畸形 JSON、第 8 步凭记忆引用错行），没有一个打断运行，13 步 50 条事件完整修复 Bug 并让 `pytest` 全绿。
+- **接入本地真实模型（`Qwen2.5-0.5B-Instruct`）**：小模型上来直接对未读文件调用 `edit_file` → 被先读后写机制拦截 → 直接用纯文本回复结束了运行（`status: done`，但 **`bug fixed: False`**）。
+  > **铁律**：`done` 只代表模型停止调工具了，**不代表任务成功**——必须由外部客观检查结果，绝不能轻信模型嘴上说的。
+- 也内置了纯标准库 `OpenAICompatModel`，配置 `OPENAI_BASE_URL`、`OPENAI_API_KEY`、`HARNESS_MODEL` 即可对接任意 OpenAI 兼容接口。
+
+---
+
+<span id='comparison'></span>
+## 20｜极简循环 vs. 完整 Agent 故障对照表
+
+| 故障场景 | 8 行极简循环 | 完整 Agent | 解决步骤 |
+| :--- | :--- | :--- | :--- |
+| 未知工具名 | `KeyError` 直接崩 | 报错并列出全部合法工具名 | [Step 03](#step-03) |
+| 畸形 JSON | 静默死循环烧钱 | 返回解析报错，连错 4 次止损 | [Step 03](#step-03) |
+| 工具抛异常 | 进程崩溃 | 转为短报错报告给模型 | [Step 03](#step-03) |
+| 过时编辑 | 静默覆盖丢代码 | 拒绝并要求重新读取 | [Step 04](#step-04) |
+| 命令卡死 | 永久阻塞 | 整组强杀并回报超时状态 | [Step 05](#step-05) |
+| 高危命令 | 直接执行 | 弹窗审批，拒绝转为观察消息 | [Step 09](#step-09) |
+| 巨型输出 | 塞爆上下文 | 首尾 + 错误行抢救 + 落盘文件 | [Step 16](#step-16) |
+| 长程运行 | Token 平方级暴涨 | 预算压缩直到摘要撑破上限 | [Step 15](#step-15) |
+| 接口限流 | 直接崩溃 | 指数退避重试 | [Step 19](#step-19) |
+| 中途崩溃 | 全部丢失 | 从 JSONL 日志无损重建历史 | [Step 14](#step-14) |
+
+几乎所有工程问题都不在模型本身，而在于**Harness 有没有把出错事实清楚告诉模型、有没有兜住错误动作的后果**。
+
+---
+
+<span id='run-everything'></span>
+## 21｜一键复现全部实验
+
+```bash
+.venv/bin/python -m pytest c10-agent-harness -m "not slow and not gpu and not network"
+.venv/bin/python c10-agent-harness/scripts/minimal_loop.py
+.venv/bin/python c10-agent-harness/scripts/show_schemas.py --tokenizer Qwen/Qwen2.5-0.5B-Instruct
+.venv/bin/python c10-agent-harness/scripts/demo_fix_test.py
+.venv/bin/python c10-agent-harness/scripts/run_hf_agent.py --device cpu
+.venv/bin/python c10-agent-harness/scripts/demo_docker_sandbox.py
+.venv/bin/python c10-agent-harness/scripts/compare_trusted.py
+.venv/bin/python c10-agent-harness/benchmarks/bench_edit_formats.py --trials 200
+.venv/bin/python c10-agent-harness/benchmarks/bench_compaction.py
+.venv/bin/python c10-agent-harness/benchmarks/bench_truncation.py
+.venv/bin/python c10-agent-harness/benchmarks/bench_overheads.py
+```
+
+在带 Docker 的机器上离线测试共 178 个用例全部通过（约 33 秒）；无 Docker 时 159 通过、19 跳过。
+
+---
+
+<span id='exercises'></span>
+## 22｜进阶练习与核心总结
+
+<Collapse title='展开查看原作者留下的 5 道实战练习题'>
+
+1. **（难）加一个 Embedding 代码检索后端并实测它到底帮不帮忙**：按 `index_file` 符号切块（而非固定行数），对比 `find_symbol` 与 `search` 的首条命中率，并诚实报告它输掉的案例。
+2. **（难）测真实模型的编辑失误率**：记录真实模型在 50 个小任务里调用 `edit_file` / `apply_patch` 的失误分布，重算 [Step 06](#step-06) 的表格。
+3. **（中）日志洪泛时保住断言**：改造 [Step 16](#step-16) 的抢救预算，按首词分组（让 `FAILED` 与 `AssertionError` 各自占槽位），确保 200 行前导失败不再挤掉断言。
+4. **（中）堵住 `LocalSandbox` 的 Shell 越界洞**：在 Linux 上尝试 `unshare --mount` 绑定挂载或 Landlock，让 `cat ../secret.txt` 失败并测耗时开销。
+5. **（中）用模型写摘要**：接入自定义 `summarizer`（保留 `extractive_summary` 作回退），对比 640 步预算 4,000 下的峰值与信息遗忘差异。
+
+</Collapse>
+
+### 全文 5 条硬核结论
+- 朴素循环会静默崩掉；每个工具每轮都在收 Token 税（[Step 01](#step-01)、[Step 02](#step-02)）。
+- 最危险的编辑格式是从不拒绝的那种（[Step 06](#step-06)）。
+- 本地沙箱和字符串权限分类器都不是安全墙（[Step 08](#step-08)、[Step 09](#step-09)）。
+- 预算能压住增长直到摘要自身超限，且进程捕获永远先于截断执行（[Step 15](#step-15)、[Step 16](#step-16)）。
+- `done` 不等于成功（[Step 19](#step-19)）。
+
+> **原作者系列延伸阅读**：[Add Memory and Context Engineering to the Agent](https://srini-anirudh.github.io/blogs/add-memory-to-the-agent/) · [Inside an AI Agent Harness](https://srini-anirudh.github.io/blogs/inside-an-ai-agent-harness/) · [How Language Models Learn to Use Tools](https://srini-anirudh.github.io/blogs/how-language-models-learn-to-use-tools/) · [The Agent Evaluation Playbook](https://srini-anirudh.github.io/blogs/the-agent-evaluation-playbook/) · [Train an Agent With Reinforcement Learning](https://srini-anirudh.github.io/blogs/train-an-agent-with-rl/)
+
+---
+
+<span id='references'></span>
+## 23｜参考文献
+
+推荐从这 5 份一手资料入手：[SWE-agent (2024)](https://arxiv.org/abs/2405.15793)、[OpenHands (2024)](https://arxiv.org/abs/2407.16741)、[mini-swe-agent](https://github.com/SWE-agent/mini-swe-agent)、[Aider 编辑格式文档](https://aider.chat/docs/more/edit-formats.html)、[Hermes Function Calling](https://github.com/NousResearch/Hermes-Function-Calling)。
+
+<Collapse title='展开查看完整参考资料与文档清单'>
+
+- **Agent Harness**：[SWE-agent (Yang et al., 2024)](https://arxiv.org/abs/2405.15793) · [OpenHands (Wang et al., 2024)](https://arxiv.org/abs/2407.16741) · [mini-swe-agent](https://github.com/SWE-agent/mini-swe-agent)
+- **编辑与仓库地图**：[Aider: edit formats](https://aider.chat/docs/more/edit-formats.html) · [Aider: unified diffs](https://aider.chat/docs/unified-diffs.html) · [Aider: repository map](https://github.com/Aider-AI/aider/blob/main/aider/website/docs/repomap.md) · [git apply 文档](https://git-scm.com/docs/git-apply)
+- **工具调用格式**：[Hermes Function Calling](https://github.com/NousResearch/Hermes-Function-Calling) · [Qwen Function Calling](https://qwen.readthedocs.io/en/latest/framework/function_call.html) · [Transformers Chat Templates](https://huggingface.co/docs/transformers/chat_extras)
+- **进程与沙箱**：[Python subprocess 文档](https://docs.python.org/3/library/subprocess.html) · [unshare(1) 手册](https://man7.org/linux/man-pages/man1/unshare.1.html) · [docker container run](https://docs.docker.com/reference/cli/docker/container/run/)
+- **本教程源码**：[blog-coding-tutorials: c10-agent-harness](https://github.com/srini-anirudh/blog-coding-tutorials/tree/main/c10-agent-harness)
+
+</Collapse>
+
+---
+
+## 来源与版权声明
+
+本文为英文工程实战教程的中文学习翻译，**非原创，版权归原作者 Anirudh Srinivasan 所有**。如需引用或运行源码，请访问原作者原文与 GitHub 仓库：
+
+- **原文作者**：Anirudh Srinivasan
+- **原文标题**：*Build an Agent Harness From Scratch in Python*
+- **原文链接**：[https://srini-anirudh.github.io/blogs/build-an-agent-harness-from-scratch/](https://srini-anirudh.github.io/blogs/build-an-agent-harness-from-scratch/)
+- **开源仓库**：[https://github.com/srini-anirudh/blog-coding-tutorials/tree/main/c10-agent-harness](https://github.com/srini-anirudh/blog-coding-tutorials/tree/main/c10-agent-harness)
