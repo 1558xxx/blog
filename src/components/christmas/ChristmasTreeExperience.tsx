@@ -14,7 +14,6 @@ import { ChristmasBgmEngine } from './christmas-audio'
 // ============================================================================
 
 const SESSION_KEY = 'qinghuan_christmas_intro_seen_v1'
-const MUTE_KEY = 'qinghuan_christmas_bgm_muted_v1'
 
 interface GlowSprites {
   white: HTMLCanvasElement
@@ -1128,24 +1127,24 @@ export default function ChristmasTreeExperience() {
     return engineRef.current
   }, [])
 
-  // Initialize mode & attempt autoplay if not muted
+  // Initialize mode: only auto-start music when entering the full-screen intro
   useEffect(() => {
-    let initialMuted = false
+    let seen = false
     try {
-      initialMuted = window.localStorage.getItem(MUTE_KEY) === '1'
-      setMuted(initialMuted)
+      seen = Boolean(window.sessionStorage.getItem(SESSION_KEY))
     } catch {
-      // ignore
+      seen = false
     }
 
-    try {
-      const seen = window.sessionStorage.getItem(SESSION_KEY)
-      setMode(seen ? 'docked' : 'intro')
-    } catch {
+    if (seen) {
+      // 已经看过开场动画、正在逛文章：默认安静不打扰，保持静音状态
+      setMode('docked')
+      setMusicOn(false)
+      setNeedsUnlock(false)
+    } else {
+      // 首次进站看开场动画：默认自动开启配乐
       setMode('intro')
-    }
-
-    if (!initialMuted) {
+      setMuted(false)
       const eng = getEngine()
       eng.start(true).then((ok) => {
         if (ok) {
@@ -1164,13 +1163,14 @@ export default function ChristmasTreeExperience() {
     }
   }, [getEngine])
 
-  // If browser blocked initial autoplay before first gesture, auto-unlock on first pointer/key interaction
+  // Only auto-unlock audio on first gesture while in the intro screen (never unexpectedly while reading)
   useEffect(() => {
-    if (muted || !needsUnlock) return
+    if (mode !== 'intro' || muted || !needsUnlock) return
     const unlock = () => {
       const eng = getEngine()
-      eng.start().then((ok) => {
+      eng.start(true).then((ok) => {
         if (ok) {
+          eng.resetIntroClock()
           setMusicOn(true)
           setNeedsUnlock(false)
         }
@@ -1182,7 +1182,7 @@ export default function ChristmasTreeExperience() {
       window.removeEventListener('pointerdown', unlock)
       window.removeEventListener('keydown', unlock)
     }
-  }, [muted, needsUnlock, getEngine])
+  }, [mode, muted, needsUnlock, getEngine])
 
   const toggleMusic = useCallback(() => {
     const eng = getEngine()
@@ -1191,31 +1191,25 @@ export default function ChristmasTreeExperience() {
       setMusicOn(false)
       setMuted(true)
       setNeedsUnlock(false)
-      try {
-        window.localStorage.setItem(MUTE_KEY, '1')
-      } catch {
-        // ignore
-      }
     } else {
       setMuted(false)
-      try {
-        window.localStorage.setItem(MUTE_KEY, '0')
-      } catch {
-        // ignore
-      }
-      eng.start().then((ok) => {
+      eng.start(false).then((ok) => {
         setMusicOn(ok)
         setNeedsUnlock(!ok)
       })
     }
   }, [musicOn, getEngine])
 
+  // 动画播放完毕（或点击跳过）进入博客阅读时：自动淡出关闭配乐
   const finishIntro = useCallback(() => {
     try {
       window.sessionStorage.setItem(SESSION_KEY, '1')
     } catch {
       // ignore storage restrictions
     }
+    engineRef.current?.stop()
+    setMusicOn(false)
+    setNeedsUnlock(false)
     setMode('docked')
   }, [])
 
@@ -1268,16 +1262,16 @@ export default function ChristmasTreeExperience() {
   return (
     <DockedChristmasTree
       onReplay={() => {
+        // 点击左下角圣诞树重播：强制自动开启音乐，并从第 0 拍音画同步启动
+        setMuted(false)
         const eng = getEngine()
-        if (!muted) {
-          eng.start(true).then((ok) => {
-            if (ok) {
-              eng.resetIntroClock()
-              setMusicOn(true)
-              setNeedsUnlock(false)
-            }
-          })
-        }
+        eng.start(true).then((ok) => {
+          if (ok) {
+            eng.resetIntroClock()
+            setMusicOn(true)
+            setNeedsUnlock(false)
+          }
+        })
         setMode('intro')
       }}
       onHide={() => setMode('minimized')}
