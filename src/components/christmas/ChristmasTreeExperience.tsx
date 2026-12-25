@@ -565,14 +565,15 @@ function DockedChristmasTree({
 }
 
 // ============================================================================
-// 全屏极光圣诞开场动画（与真实高燃圣诞电音 christmas-bass.mp3 精确卡点：29.5s）
-//   0.0–3.8s  晶莹风铃前奏 + 流星划过
-//   3.8–7.8s  电音 Build-up 爬升：冰蓝粒子树 → 螺旋星系加速聚能
-//   8.0s      🔥 重低音 Drop：超新星爆发 + 银蓝星光树 + 节奏烟花（8/10/12/14s）
-//   15.0–21.8s 电音主旋律铺垫：星云变换 + 璀璨五角星划过夜空直奔树顶
-//   22.0–29.5s 🔥 人声高潮合唱 Drop：红绿金盛装大圣诞树现身 + 双侧礼花 + 实时低音爆闪
+// 全屏极光圣诞开场动画（与原视频音轨 christmas-bgm.mp3 1:1 精准对齐：35.5s）
+//   0.0–3.5s   极光星空 + "Merry Christmas" + 流星划过
+//   3.5–6.8s   冰蓝星光粒子圣诞树 + 冰湖涟漪
+//   6.8–10.5s  螺旋星系漩涡 + 超新星爆发与光束（峰值 8.8s）
+//   10.5–17.5s 银蓝星光树 + 树顶星星 + 双侧烟花（11.5 / 13.5 / 15.5s）
+//   17.5–24.8s 梦幻星云 + 发光五角星划过夜空直奔树顶
+//   24.8–35.5s 红绿金盛装大圣诞树华丽现身 + 礼花 + 礼物盒 → 渐隐收束常驻左下角
 // ============================================================================
-const INTRO_DURATION = 29.5
+const INTRO_DURATION = 35.5
 
 function FullscreenChristmasIntro({
   onFinish,
@@ -783,9 +784,9 @@ function FullscreenChristmasIntro({
       const baseY = horizonY + 10
       const particleMobileScale = isMobile ? 0.78 : 1.0
 
-      // ---- Phase 1 (0.0s - 3.6s): Opening "Merry Christmas" + Shooting Comet ----
-      if (t < 3.6) {
-        const titleAlpha = t < 2.3 ? clamp01(t / 0.6) : clamp01(1 - (t - 2.3) / 1.0)
+      // ---- Phase 1 (0.0s - 3.4s): Opening "Merry Christmas" + Shooting Comet ----
+      if (t < 3.4) {
+        const titleAlpha = t < 2.0 ? clamp01(t / 0.5) : clamp01(1 - (t - 2.0) / 1.1)
         if (titleAlpha > 0.01) {
           ctx.save()
           ctx.globalAlpha = titleAlpha
@@ -802,9 +803,9 @@ function FullscreenChristmasIntro({
         }
       }
 
-      // Shooting comet: launches at 1.8s (chime tail), impacts center RIGHT at 3.8s (build-up starts)!
-      if (t >= 1.8 && t <= 4.0) {
-        const p = easeInOut((t - 1.8) / 2.0)
+      // Shooting comet: launches at 1.4s, arcs gracefully to center at 3.5s
+      if (t >= 1.4 && t <= 3.7) {
+        const p = easeInOut((t - 1.4) / 2.1)
         const cometX = W * 0.14 + (cx - W * 0.14) * p
         const cometY = H * 0.22 + (baseY - treeH * 0.45 - H * 0.22) * p - Math.sin(p * Math.PI) * 65
         ctx.save()
@@ -822,21 +823,16 @@ function FullscreenChristmasIntro({
         ctx.restore()
       }
 
-      // ---- Phases 2-6: 3D Particle Choreography locked to christmas-bass.mp3 drops ----
-      if (t >= 3.8) {
-        // 3.8s - 5.6s:  Ice-Blue Crystal Tree erupts on build-up start
-        // 5.6s - 8.0s:  Spiral Galaxy Vortex accelerates into MASSIVE 8.0s EDM DROP (Supernova!)
-        // 8.0s - 15.0s: Silver-Blue Starlight Tree + Bass-Reactive Fireworks (8, 10, 12, 14s)
-        // 15.0s - 22.0s: Nebula Swirl + Sweeping 5-Pointed Star landing RIGHT on 22.0s VOCAL CHORUS!
-        // 22.0s - 29.5s: Grand Festive Colorful 3D Christmas Tree Reveal + Twin Fireworks (22, 24, 26s)
-        const assemble = easeOutCubic((t - 3.8) / 1.2)
+      // ---- Phases 2-6: 3D Particle Choreography matched 1:1 to original video (35.5s) ----
+      if (t >= 3.5) {
+        const assemble = easeOutCubic((t - 3.5) / 1.4)
         const toGalaxy =
-          t < 5.6 ? 0 : t < 6.8 ? easeInOut((t - 5.6) / 1.2) : t < 7.9 ? 1 : t < 8.7 ? 1 - easeInOut((t - 7.9) / 0.8) : 0
+          t < 6.6 ? 0 : t < 7.8 ? easeInOut((t - 6.6) / 1.2) : t < 9.6 ? 1 : t < 10.8 ? 1 - easeInOut((t - 9.6) / 1.2) : 0
         const toNebula =
-          t < 15.2 ? 0 : t < 16.6 ? easeInOut((t - 15.2) / 1.4) : t < 20.6 ? 1 : t < 21.9 ? 1 - easeInOut((t - 20.6) / 1.3) : 0
+          t < 17.6 ? 0 : t < 19.0 ? easeInOut((t - 17.6) / 1.4) : t < 23.4 ? 1 : t < 24.8 ? 1 - easeInOut((t - 23.4) / 1.4) : 0
         const galaxyWeight = Math.max(toGalaxy, toNebula)
 
-        const festiveMix = t < 21.7 ? 0 : easeInOut((t - 21.7) / 0.8)
+        const festiveMix = t < 24.4 ? 0 : easeInOut((t - 24.4) / 1.1)
         const spinSpeed = 0.82 + galaxyWeight * 1.55
         smoothRot += dt * spinSpeed
         const rot = smoothRot
@@ -941,9 +937,9 @@ function FullscreenChristmasIntro({
         }
         ctx.restore()
 
-        // ---- Supernova Core Flash & Radial Warp Beams peaking RIGHT on 8.0s EDM DROP ----
-        if (t >= 7.1 && t <= 8.9) {
-          const burst = Math.sin(clamp01((t - 7.1) / 1.8) * Math.PI)
+        // ---- Supernova Core Flash & Radial Warp Beams (8.0s - 10.2s, matching video 00:08-00:10) ----
+        if (t >= 8.0 && t <= 10.2) {
+          const burst = Math.sin(clamp01((t - 8.0) / 2.2) * Math.PI)
           ctx.save()
           ctx.globalCompositeOperation = 'lighter'
           const coreR = 95 + burst * 280
@@ -955,7 +951,6 @@ function FullscreenChristmasIntro({
           ctx.fillStyle = sg
           ctx.fillRect(0, 0, W, H)
 
-          // Radial warp star streaks
           ctx.strokeStyle = `rgba(224, 242, 254, ${(burst * 0.62).toFixed(2)})`
           ctx.lineWidth = 1.7
           for (let r = 0; r < 40; r++) {
@@ -970,19 +965,19 @@ function FullscreenChristmasIntro({
           ctx.restore()
         }
 
-        // ---- Beat-Synced Fireworks locked to real EDM Drop (8s) & Vocal Chorus (22s) ----
+        // ---- Fireworks synced to Silver-Blue Tree (11.5-16.5s) & Grand Festive Tree (25-33s) ----
         const fwSchedule: [number, number, number, SpriteKey[]][] = [
-          [8.0, W * 0.24, H * 0.25, ['ice', 'white', 'cyan']],
-          [8.0, W * 0.76, H * 0.25, ['gold', 'white', 'ice']],
-          [10.0, W * 0.22, H * 0.34, ['gold', 'cyan', 'white']],
-          [12.0, W * 0.78, H * 0.32, ['ice', 'purple', 'white']],
-          [14.0, W * 0.26, H * 0.28, ['cyan', 'white', 'gold']],
-          [22.0, W * 0.24, H * 0.24, ['gold', 'red', 'white']],
-          [22.0, W * 0.76, H * 0.24, ['gold', 'green', 'white']],
-          [24.0, W * 0.26, H * 0.33, ['red', 'gold', 'pink']],
-          [26.0, W * 0.74, H * 0.33, ['gold', 'cyan', 'white']],
-          [27.5, W * 0.22, H * 0.22, ['gold', 'red', 'cyan']],
-          [27.5, W * 0.78, H * 0.22, ['gold', 'pink', 'white']]
+          [11.5, W * 0.24, H * 0.25, ['ice', 'white', 'cyan']],
+          [11.8, W * 0.76, H * 0.25, ['gold', 'white', 'ice']],
+          [13.6, W * 0.22, H * 0.34, ['gold', 'cyan', 'white']],
+          [14.2, W * 0.78, H * 0.32, ['ice', 'purple', 'white']],
+          [16.0, W * 0.26, H * 0.28, ['cyan', 'white', 'gold']],
+          [25.0, W * 0.24, H * 0.24, ['gold', 'red', 'white']],
+          [25.2, W * 0.76, H * 0.24, ['gold', 'green', 'white']],
+          [28.2, W * 0.26, H * 0.33, ['red', 'gold', 'pink']],
+          [29.8, W * 0.74, H * 0.33, ['gold', 'cyan', 'white']],
+          [32.2, W * 0.22, H * 0.22, ['gold', 'red', 'cyan']],
+          [32.4, W * 0.78, H * 0.22, ['gold', 'pink', 'white']]
         ]
         fwSchedule.forEach(([time, fx, fy, pal], idx) => {
           if (t >= time && !launchedFireworks.has(idx)) {
@@ -991,9 +986,9 @@ function FullscreenChristmasIntro({
           }
         })
 
-        // ---- Sweeping Glowing 5-Pointed Star (18.5s -> lands at treetop RIGHT on 22.0s Chorus!) ----
-        if (t >= 18.5 && t <= 22.0) {
-          const sp = easeInOut((t - 18.5) / 3.5)
+        // ---- Sweeping Glowing 5-Pointed Star (20.8s -> lands at treetop at 24.8s, matching video 00:21-00:25) ----
+        if (t >= 20.8 && t <= 24.8) {
+          const sp = easeInOut((t - 20.8) / 4.0)
           const sx = W * 0.22 + (cx - W * 0.22) * sp
           const sy = H * 0.54 + (baseY - treeH - 8 - H * 0.54) * sp - Math.sin(sp * Math.PI) * H * 0.24
           const sAlpha = Math.sin(sp * Math.PI * 0.94)
@@ -1005,10 +1000,10 @@ function FullscreenChristmasIntro({
           ctx.restore()
         }
 
-        // ---- Treetop Crown Star (pulses live to real MP3 sub-bass!) ----
-        if (galaxyWeight < 0.35 && t >= 4.2) {
-          const starAlpha = (1 - galaxyWeight / 0.35) * clamp01((t - 4.2) / 0.6)
-          const pulse = 1 + 0.08 * Math.sin(t * 4.5) + beat * 0.38
+        // ---- Treetop Crown Star (pulses live to real audio!) ----
+        if (galaxyWeight < 0.35 && t >= 4.0) {
+          const starAlpha = (1 - galaxyWeight / 0.35) * clamp01((t - 4.0) / 0.6)
+          const pulse = 1 + 0.08 * Math.sin(t * 4.5) + beat * 0.34
           const starY = baseY - treeH - 8
           ctx.save()
           ctx.globalCompositeOperation = 'lighter'
@@ -1034,12 +1029,12 @@ function FullscreenChristmasIntro({
           ctx.restore()
         }
 
-        // ---- Gift Boxes & Grand Finale Greeting (RIGHT on 22.0s Chorus Drop!) ----
+        // ---- Gift Boxes & Grand Finale Greeting (at 24.8s, matching video 00:25!) ----
         if (festiveMix > 0.2) {
           drawGiftBoxes(ctx, cx, baseY + 6, Math.min(1.45, Math.max(0.8, treeW / 245)), festiveMix)
         }
-        if (t >= 22.0) {
-          const ga = clamp01((t - 22.0) / 0.7)
+        if (t >= 24.8) {
+          const ga = clamp01((t - 24.8) / 0.8)
           ctx.save()
           ctx.globalAlpha = ga
           const isWide = W >= 768
@@ -1155,7 +1150,7 @@ function FullscreenChristmasIntro({
       {needsUnlock && !musicOn && (
         <div className='pointer-events-none fixed inset-x-0 bottom-6 z-[101] flex justify-center px-4 pb-[env(safe-area-inset-bottom)]'>
           <div className='animate-pulse rounded-full border border-amber-300/45 bg-slate-950/70 px-4 py-1.5 text-xs font-medium text-amber-200 shadow-lg backdrop-blur-md'>
-            🔊 轻点屏幕任意处，立即开启高燃圣诞配乐
+            🔊 轻点屏幕任意处，立即开启圣诞配乐
           </div>
         </div>
       )}

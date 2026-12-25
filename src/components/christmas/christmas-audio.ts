@@ -4,7 +4,7 @@
 // 通过 Web Audio AnalyserNode 实时提取重低音能量，驱动圣诞树彩灯、烟花与树顶星星卡点律动
 // ============================================================================
 
-const TRACK_URL = '/audio/christmas-bass.mp3'
+const TRACK_URL = '/audio/christmas-bgm.mp3'
 
 export class ChristmasBgmEngine {
   private audio: HTMLAudioElement | null = null
