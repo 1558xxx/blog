@@ -323,13 +323,15 @@ function DockedChristmasTree({
   onHide,
   musicOn,
   needsUnlock,
-  onToggleMusic
+  onToggleMusic,
+  getBeatPulse
 }: {
   onReplay: () => void
   onHide: () => void
   musicOn: boolean
   needsUnlock: boolean
   onToggleMusic: () => void
+  getBeatPulse: () => number
 }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const [hovered, setHovered] = useState(false)
@@ -374,6 +376,7 @@ function DockedChristmasTree({
       const baseY = H - 24
       const treeH = 132
       const treeW = 120
+      const beat = getBeatPulse()
 
       // 1. Subtle warm circular aura & snow mound under the tree (works on light & dark themes)
       const baseGlow = ctx.createRadialGradient(cx, baseY + 2, 4, cx, baseY + 2, 56)
@@ -451,7 +454,8 @@ function DockedChristmasTree({
           ctx.fill()
         } else {
           const sp = sprites[p.color]
-          const drawSize = p.size * (p.kind === 'ornament' ? 2.1 : 1.75) * scale * twinkle
+          const beatBoost = p.kind === 'ornament' ? 1 + beat * 0.35 : 1 + beat * 0.16
+          const drawSize = p.size * (p.kind === 'ornament' ? 2.1 : 1.75) * scale * twinkle * beatBoost
           ctx.globalAlpha = Math.max(0.35, Math.min(1, depthAlpha * twinkle))
           ctx.drawImage(sp, sx - drawSize / 2, sy - drawSize / 2, drawSize, drawSize)
         }
@@ -461,9 +465,9 @@ function DockedChristmasTree({
       // 4. Gift boxes at base
       drawGiftBoxes(ctx, cx, baseY + 6, 0.85, 0.96)
 
-      // 5. Glowing rotating 5-pointed star at treetop
+      // 5. Glowing rotating 5-pointed star at treetop (pulses to BGM beat!)
       const starY = baseY - treeH - 4
-      const pulse = 1 + 0.12 * Math.sin(t * 4.2)
+      const pulse = 1 + 0.1 * Math.sin(t * 4.2) + beat * 0.24
       const haloSize = 44 * pulse
       ctx.drawImage(sprites.gold, cx - haloSize / 2, starY - haloSize / 2, haloSize, haloSize)
       drawFivePointStar(ctx, cx, starY, 10.5 * pulse, 4.5 * pulse, Math.sin(t * 1.4) * 0.16, '#fef08a', '#f59e0b')
@@ -489,7 +493,7 @@ function DockedChristmasTree({
 
     raf = requestAnimationFrame(render)
     return () => cancelAnimationFrame(raf)
-  }, [])
+  }, [getBeatPulse])
 
   return (
     <div
@@ -552,20 +556,24 @@ function DockedChristmasTree({
 }
 
 // ============================================================================
-// 全屏极光圣诞开场动画（6 阶段无缝衔接，结束后平滑过渡到左下角常驻圣诞树）
+// 全屏极光圣诞开场动画（120 BPM 音画精准卡点：每小节 2.0s，共 8 小节 = 16.0s）
 // ============================================================================
-const INTRO_DURATION = 15.8 // 总时长（秒），最后 1.3s 渐隐收束到左下角
+const INTRO_DURATION = 16.0 // 精确对齐 8 小节 (120 BPM)
 
 function FullscreenChristmasIntro({
   onFinish,
   musicOn,
   needsUnlock,
-  onToggleMusic
+  onToggleMusic,
+  getAudioIntroTime,
+  getBeatPulse
 }: {
   onFinish: () => void
   musicOn: boolean
   needsUnlock: boolean
   onToggleMusic: () => void
+  getAudioIntroTime: () => number | null
+  getBeatPulse: () => number
 }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const [fading, setFading] = useState(false)
@@ -657,7 +665,10 @@ function FullscreenChristmasIntro({
     const render = (now: number) => {
       const dt = Math.min(0.05, (now - last) / 1000)
       last = now
-      const t = (now - startTime) / 1000
+      // Lock animation clock to audio clock when playing so every visual drop hits the exact musical beat!
+      const audioT = getAudioIntroTime()
+      const t = audioT !== null ? audioT : (now - startTime) / 1000
+      const beat = getBeatPulse()
 
       if (t >= INTRO_DURATION) {
         triggerFinish()
@@ -762,9 +773,9 @@ function FullscreenChristmasIntro({
         }
       }
 
-      // Shooting comet from top-left to center (0.8s - 2.2s)
-      if (t >= 0.75 && t <= 2.35) {
-        const p = easeInOut((t - 0.75) / 1.45)
+      // Shooting comet from top-left to center: launches on Beat 2 (1.0s), impacts center RIGHT on Bar 2 downbeat (2.0s)!
+      if (t >= 0.95 && t <= 2.15) {
+        const p = easeInOut((t - 0.95) / 1.05)
         const cometX = W * 0.16 + (cx - W * 0.16) * p
         const cometY = H * 0.24 + (baseY - treeH * 0.45 - H * 0.24) * p - Math.sin(p * Math.PI) * 55
         ctx.save()
@@ -783,20 +794,23 @@ function FullscreenChristmasIntro({
         ctx.restore()
       }
 
-      // ---- Phases 2-6: 3D Particle Choreography (t >= 2.0s) ----
+      // ---- Phases 2-6: 3D Particle Choreography locked to 120 BPM (2.0s/bar) ----
       if (t >= 2.0) {
-        // Compute morph weights between:
-        //   iceTree (2.0-4.6) -> galaxy (4.6-6.6) -> silverTree+fireworks (6.6-9.8)
-        //   -> nebula+star (9.8-11.8) -> grandFestiveTree (11.8-15.8)
-        const assemble = easeOutCubic((t - 2.0) / 1.5)
+        // Exact beat-synced transitions:
+        //   2.0s - 4.0s (Bar 1): Ice-Blue Crystal Tree erupts on 2.0s downbeat
+        //   4.0s - 6.0s (Bar 2): Spiral Galaxy Vortex -> Supernova peaks RIGHT on 6.0s downbeat
+        //   6.0s - 10.0s (Bars 3-4): Silver-Blue Tree + Beat-Synced Fireworks (6.0, 7.0, 8.0, 9.0s)
+        //   10.0s - 12.0s (Bar 5): Nebula + Sweeping 5-Pointed Star landing RIGHT on 12.0s downbeat
+        //   12.0s - 16.0s (Bars 6-7): Grand Festive Colorful Tree Reveal + Fireworks (12.0, 14.0s)
+        const assemble = easeOutCubic((t - 2.0) / 1.1)
         const toGalaxy =
-          t < 4.5 ? 0 : t < 5.5 ? easeInOut((t - 4.5) / 1.0) : t < 6.4 ? 1 : t < 7.3 ? 1 - easeInOut((t - 6.4) / 0.9) : 0
+          t < 4.0 ? 0 : t < 5.0 ? easeInOut((t - 4.0) / 1.0) : t < 6.0 ? 1 : t < 6.7 ? 1 - easeInOut((t - 6.0) / 0.7) : 0
         const toNebula =
-          t < 9.7 ? 0 : t < 10.6 ? easeInOut((t - 9.7) / 0.9) : t < 11.4 ? 1 : t < 12.4 ? 1 - easeInOut((t - 11.4) / 1.0) : 0
+          t < 10.0 ? 0 : t < 10.7 ? easeInOut((t - 10.0) / 0.7) : t < 11.4 ? 1 : t < 12.1 ? 1 - easeInOut((t - 11.4) / 0.7) : 0
         const galaxyWeight = Math.max(toGalaxy, toNebula)
 
-        const festiveMix = t < 11.6 ? 0 : easeInOut((t - 11.6) / 1.4)
-        const spinSpeed = 0.75 + galaxyWeight * 1.4
+        const festiveMix = t < 11.8 ? 0 : easeInOut((t - 11.8) / 0.7)
+        const spinSpeed = 0.78 + galaxyWeight * 1.45
         const rot = t * spinSpeed
 
         // Glowing snow-lake ripple rings under tree
@@ -891,19 +905,20 @@ function FullscreenChristmasIntro({
             spriteKey = 'purple'
           }
 
-          const baseSize = p.size * (festiveMix > 0.4 && p.kind === 'ornament' ? 2.5 : 1.95)
+          const beatBoost = p.kind === 'ornament' ? 1 + beat * 0.42 : 1 + beat * 0.18
+          const baseSize = p.size * (festiveMix > 0.4 && p.kind === 'ornament' ? 2.5 : 1.95) * beatBoost
           const drawSize = baseSize * persp * twinkle
           ctx.globalAlpha = clamp01((0.35 + 0.65 * ((z3 + 220) / 440)) * twinkle * assemble)
           ctx.drawImage(sprites[spriteKey], sx - drawSize / 2, sy - drawSize / 2, drawSize, drawSize)
         }
         ctx.restore()
 
-        // ---- Supernova Core Flash & Radial Warp Beams (5.5s - 6.8s) ----
-        if (t >= 5.3 && t <= 6.9) {
-          const burst = Math.sin(clamp01((t - 5.3) / 1.6) * Math.PI)
+        // ---- Supernova Core Flash & Radial Warp Beams peaking RIGHT on 6.0s downbeat ----
+        if (t >= 5.2 && t <= 6.8) {
+          const burst = Math.sin(clamp01((t - 5.2) / 1.6) * Math.PI)
           ctx.save()
           ctx.globalCompositeOperation = 'lighter'
-          const coreR = 90 + burst * 240
+          const coreR = 90 + burst * 250
           const sg = ctx.createRadialGradient(cx, galCenterY, 0, cx, galCenterY, coreR)
           sg.addColorStop(0, `rgba(255,255,255,${(burst * 0.98).toFixed(2)})`)
           sg.addColorStop(0.25, `rgba(196,181,253,${(burst * 0.75).toFixed(2)})`)
@@ -913,8 +928,8 @@ function FullscreenChristmasIntro({
           ctx.fillRect(0, 0, W, H)
 
           // Radial warp star streaks
-          ctx.strokeStyle = `rgba(224, 242, 254, ${(burst * 0.55).toFixed(2)})`
-          ctx.lineWidth = 1.5
+          ctx.strokeStyle = `rgba(224, 242, 254, ${(burst * 0.58).toFixed(2)})`
+          ctx.lineWidth = 1.6
           for (let r = 0; r < 36; r++) {
             const ang = (r / 36) * Math.PI * 2 + t * 0.25
             const r1 = 35 + burst * 40
@@ -927,14 +942,16 @@ function FullscreenChristmasIntro({
           ctx.restore()
         }
 
-        // ---- Fireworks during Silver-Blue Tree phase (7.2s - 9.6s) ----
+        // ---- Beat-Synced Fireworks (every burst hits an exact 120 BPM musical downbeat!) ----
         const fwSchedule: [number, number, number, SpriteKey[]][] = [
-          [7.3, W * 0.25, H * 0.26, ['ice', 'white', 'cyan']],
-          [7.7, W * 0.76, H * 0.24, ['gold', 'white', 'ice']],
-          [8.3, W * 0.22, H * 0.34, ['gold', 'cyan', 'white']],
-          [8.6, W * 0.78, H * 0.32, ['ice', 'purple', 'white']],
-          [12.8, W * 0.24, H * 0.24, ['gold', 'red', 'white']],
-          [13.3, W * 0.77, H * 0.25, ['gold', 'green', 'cyan']]
+          [6.0, W * 0.25, H * 0.26, ['ice', 'white', 'cyan']],
+          [7.0, W * 0.76, H * 0.24, ['gold', 'white', 'ice']],
+          [8.0, W * 0.22, H * 0.34, ['gold', 'cyan', 'white']],
+          [9.0, W * 0.78, H * 0.32, ['ice', 'purple', 'white']],
+          [12.0, W * 0.24, H * 0.24, ['gold', 'red', 'white']],
+          [12.0, W * 0.76, H * 0.24, ['gold', 'green', 'white']],
+          [14.0, W * 0.26, H * 0.32, ['red', 'gold', 'pink']],
+          [14.0, W * 0.74, H * 0.32, ['gold', 'cyan', 'white']]
         ]
         fwSchedule.forEach(([time, fx, fy, pal], idx) => {
           if (t >= time && !launchedFireworks.has(idx)) {
@@ -943,29 +960,29 @@ function FullscreenChristmasIntro({
           }
         })
 
-        // ---- Sweeping Glowing 5-Pointed Star (10.3s - 12.1s) ----
-        if (t >= 10.2 && t <= 12.1) {
-          const sp = easeInOut((t - 10.2) / 1.8)
-          const sx = W * 0.28 + W * 0.46 * sp
-          const sy = H * 0.56 - Math.sin(sp * Math.PI) * H * 0.26
-          const sAlpha = Math.sin(sp * Math.PI)
+        // ---- Sweeping Glowing 5-Pointed Star (10.0s -> lands at treetop RIGHT on 12.0s!) ----
+        if (t >= 10.0 && t <= 12.0) {
+          const sp = easeInOut((t - 10.0) / 2.0)
+          const sx = W * 0.24 + (cx - W * 0.24) * sp
+          const sy = H * 0.52 + (baseY - treeH - 8 - H * 0.52) * sp - Math.sin(sp * Math.PI) * H * 0.22
+          const sAlpha = Math.sin(sp * Math.PI * 0.92)
           ctx.save()
           ctx.globalCompositeOperation = 'lighter'
           ctx.globalAlpha = sAlpha
           ctx.drawImage(sprites.gold, sx - 65, sy - 65, 130, 130)
-          drawFivePointStar(ctx, sx, sy, 32, 13, t * 2.1, 'rgba(254, 249, 195, 0.92)', '#fde047')
+          drawFivePointStar(ctx, sx, sy, 32, 13, t * 2.4, 'rgba(254, 249, 195, 0.95)', '#fde047')
           ctx.restore()
         }
 
-        // ---- Treetop Crown Star (when tree is formed) ----
-        if (galaxyWeight < 0.35 && t >= 2.8) {
-          const starAlpha = (1 - galaxyWeight / 0.35) * clamp01((t - 2.8) / 0.6)
-          const pulse = 1 + 0.14 * Math.sin(t * 4.5)
+        // ---- Treetop Crown Star (pulses to exact musical beat!) ----
+        if (galaxyWeight < 0.35 && t >= 2.2) {
+          const starAlpha = (1 - galaxyWeight / 0.35) * clamp01((t - 2.2) / 0.5)
+          const pulse = 1 + 0.1 * Math.sin(t * 4.5) + beat * 0.3
           const starY = baseY - treeH - 8
           ctx.save()
           ctx.globalCompositeOperation = 'lighter'
           ctx.globalAlpha = starAlpha
-          const glowSz = (festiveMix > 0.4 ? 115 : 95) * pulse
+          const glowSz = (festiveMix > 0.4 ? 120 : 95) * pulse
           ctx.drawImage(
             festiveMix > 0.4 ? sprites.gold : sprites.white,
             cx - glowSz / 2,
@@ -986,12 +1003,12 @@ function FullscreenChristmasIntro({
           ctx.restore()
         }
 
-        // ---- Gift Boxes & Grand Finale Greeting (t >= 12.2s) ----
+        // ---- Gift Boxes & Grand Finale Greeting (RIGHT on 12.0s drop!) ----
         if (festiveMix > 0.2) {
           drawGiftBoxes(ctx, cx, baseY + 8, Math.min(1.5, Math.max(0.95, treeW / 240)), festiveMix)
         }
-        if (t >= 12.4) {
-          const ga = clamp01((t - 12.4) / 0.8)
+        if (t >= 12.0) {
+          const ga = clamp01((t - 12.0) / 0.6)
           ctx.save()
           ctx.globalAlpha = ga
           const isWide = W >= 768
@@ -1058,7 +1075,7 @@ function FullscreenChristmasIntro({
       cancelAnimationFrame(raf)
       window.removeEventListener('resize', resize)
     }
-  }, [triggerFinish])
+  }, [triggerFinish, getAudioIntroTime, getBeatPulse])
 
   return (
     <div
@@ -1130,7 +1147,7 @@ export default function ChristmasTreeExperience() {
 
     if (!initialMuted) {
       const eng = getEngine()
-      eng.start().then((ok) => {
+      eng.start(true).then((ok) => {
         if (ok) {
           setMusicOn(true)
           setNeedsUnlock(false)
@@ -1202,6 +1219,14 @@ export default function ChristmasTreeExperience() {
     setMode('docked')
   }, [])
 
+  const getBeatPulse = useCallback(() => {
+    return engineRef.current ? engineRef.current.getBeatPulse() : 0
+  }, [])
+
+  const getAudioIntroTime = useCallback(() => {
+    return engineRef.current ? engineRef.current.getAudioIntroTime() : null
+  }, [])
+
   if (mode === 'idle') return null
 
   if (mode === 'intro') {
@@ -1211,6 +1236,8 @@ export default function ChristmasTreeExperience() {
         musicOn={musicOn}
         needsUnlock={needsUnlock}
         onToggleMusic={toggleMusic}
+        getAudioIntroTime={getAudioIntroTime}
+        getBeatPulse={getBeatPulse}
       />
     )
   }
@@ -1241,20 +1268,23 @@ export default function ChristmasTreeExperience() {
   return (
     <DockedChristmasTree
       onReplay={() => {
-        setMode('intro')
-        if (!muted && !musicOn) {
-          getEngine()
-            .start()
-            .then((ok) => {
-              setMusicOn(ok)
-              setNeedsUnlock(!ok)
-            })
+        const eng = getEngine()
+        if (!muted) {
+          eng.start(true).then((ok) => {
+            if (ok) {
+              eng.resetIntroClock()
+              setMusicOn(true)
+              setNeedsUnlock(false)
+            }
+          })
         }
+        setMode('intro')
       }}
       onHide={() => setMode('minimized')}
       musicOn={musicOn}
       needsUnlock={needsUnlock}
       onToggleMusic={toggleMusic}
+      getBeatPulse={getBeatPulse}
     />
   )
 }
