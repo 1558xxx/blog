@@ -15,8 +15,14 @@ comment: true
 
 import { Collapse } from 'astro-pure/user'
 import {
+  CompactionChartDemo,
+  ContextBreakdownDemo,
+  DemoTraceDemo,
   EditFormatsDemo,
+  LoopDemo,
   PermissionClassifierDemo,
+  ProcessKillDemo,
+  SchemaMappingDemo,
   TruncationDemo
 } from '@/components/blog/HarnessDemos'
 import TldrCard from '@/components/blog/TldrCard.astro'
@@ -25,7 +31,7 @@ import TldrCard from '@/components/blog/TldrCard.astro'
   - **原文标题**：*Build an Agent Harness From Scratch in Python* · **原作者**：Anirudh Srinivasan
   - **原文地址**：[srini-anirudh.github.io/blogs/build-an-agent-harness-from-scratch](https://srini-anirudh.github.io/blogs/build-an-agent-harness-from-scratch/)
   - **配套源码**：[blog-coding-tutorials/c10-agent-harness (GitHub)](https://github.com/srini-anirudh/blog-coding-tutorials/tree/main/c10-agent-harness)
-  - **说明**：本文为 100% 完整无删减中文学习译文，版权归原作者所有；保留全部 46 段代码清单、实测输出、章节锚点跳转，并已将最相关的下篇《为 Agent 增加记忆与上下文工程》一并翻译打通站内跳转。
+  - **说明**：本文为 100% 完整无删减中文学习译文，版权归原作者所有；保留全部 46 段代码清单、中文逐行注释、全部 9 个交互式动态演示（Fig 1–Fig 9）、实测输出与章节锚点跳转，并已将下篇《为 Agent 增加记忆与上下文工程》一并翻译打通站内跳转。
 </TldrCard>
 
 语言模型能写出一个工具调用。但在它能够**自主修复一个失败的测试、且不搞坏任何东西**之前，外围还需要存在什么代码？这些额外的代码就是 **Harness（运行时外壳/框架）**。在本教程中，我们从一段 8 行循环起步，亲眼看它失败，然后针对每一种失败补上一块积木，直到 Agent 能够定位 Bug、修复代码、运行测试并交出工作记录。你只需要会 Python，并对对话模型有一点了解即可。
@@ -186,6 +192,8 @@ no tool ran, no error reached the model, and the loop called it 5 times until th
 
 前两种破坏是响亮地崩溃；第三种是静默的：多了一个尾逗号，没有工具运行，循环却一遍遍继续调用模型。真实模型倾向于重复自己的输出，于是就会一直烧钱直到被强杀。这三种失败全都是模型本可以采取补救的事实，但**没有任何一条传回给了模型**。
 
+<LoopDemo client:visible />
+
 > **测试覆盖**：`test_minimal_loop_crashes_on_unknown_tool`、`test_minimal_loop_spins_on_malformed_call`。
 > **本步要点**：正常轮次包含 4 条消息（`user → assistant → tool → assistant`）；极简循环把所有报错都吞掉了，畸形调用会导致死循环空转。
 
@@ -294,6 +302,8 @@ json schemas          3160       1676    1.89
 ```
 
 > **核心观点**：20 个工具在模型读到任务之前就吃掉 **1,676 个真实 Token**，而 5 工具小预设只花 **537 个**。工具集是每轮都在付费的设计决策，这就是为什么要提供 `coding_tools("small-model")`。
+
+<SchemaMappingDemo client:visible />
 
 <Collapse title='深度展开：估算 Token 与真实分词器的差异'>
 
@@ -607,6 +617,8 @@ TIMED OUT after 1.7s; the process group was killed.
 exit code: None
 [1.69s, 0 B stdout, 0 B stderr]
 ```
+
+<ProcessKillDemo client:visible />
 
 <Collapse title='深度展开：为什么 1 秒超时实际花了 1.7 秒？'>
 
@@ -1052,6 +1064,8 @@ def count_tokens(text: str) -> int:
 | `tools` | 3,160（真实约 1,676） | 20 个工具 JSON Schema | 单次运行内不变 |
 | `history` | 初始 7 | 全部历史消息 | 每轮都在增长 |
 
+<ContextBreakdownDemo client:visible />
+
 > **扩展性亮点**：每个 `Section` 都是普通函数，所以下篇教程（[为 Agent 增加记忆与上下文工程](/blog/20261225-add-memory-to-agent/post)）可以直接插入记忆区块而**完全不用修改主循环**。
 
 ---
@@ -1231,6 +1245,8 @@ class EventLog:
 ```
 
 > **核心发现**：预算生效时，80→160 步累计消耗只涨 2.1 倍（省 89%）。但每条调用摘要占 ~12 Token，预算 $B$ 大约只能撑到 $(B - 590)/12$ 步（2000 撑 ~120 步、4000 撑 ~280 步、8000 撑 ~620 步）——**一旦摘要本身撑破预算，此后每轮都被迫压缩，平方增长卷土重来**。
+
+<CompactionChartDemo client:visible />
 
 ---
 
@@ -1422,6 +1438,8 @@ prompt tokens    53343   completion tokens 863
                 return self._finish("protocol_errors", "too many malformed tool calls in a row", step)
         return self._finish("max_steps", "step budget exhausted", self.config.max_steps)
 ```
+
+<DemoTraceDemo client:visible />
 
 ### 真实本地模型实测（`Qwen2.5-0.5B-Instruct` on CPU，Listing 46）
 
