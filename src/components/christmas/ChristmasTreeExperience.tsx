@@ -1117,24 +1117,36 @@ function FullscreenChristmasIntro({
       <div className='fixed top-3 right-3 z-[101] flex items-center gap-1.5 pt-[env(safe-area-inset-top)] sm:top-6 sm:right-6 sm:gap-2'>
         <button
           type='button'
+          data-music-toggle='true'
+          onPointerDown={(e) => e.stopPropagation()}
           onClick={onToggleMusic}
           aria-label={musicOn ? '静音圣诞配乐' : '开启圣诞配乐'}
           className={`cursor-pointer rounded-full border px-2.5 py-1 text-[11px] font-medium backdrop-blur-md transition-all sm:px-3.5 sm:py-1.5 sm:text-xs ${
             musicOn
               ? 'border-amber-300/55 bg-amber-500/20 text-amber-100 hover:bg-amber-500/30'
-              : 'border-white/25 bg-slate-900/60 text-sky-100 hover:border-amber-300/60 hover:text-amber-200'
+              : 'border-amber-300/50 bg-slate-900/70 text-amber-200 hover:bg-slate-800/85'
           }`}
         >
           {musicOn ? '🔊 配乐开' : needsUnlock ? '🔇 点此开音' : '🔇 已静音'}
         </button>
         <button
           type='button'
+          onPointerDown={(e) => e.stopPropagation()}
           onClick={triggerFinish}
           className='cursor-pointer rounded-full border border-white/25 bg-slate-900/55 px-3 py-1 text-[11px] font-medium text-sky-100 backdrop-blur-md transition-all hover:border-amber-300/60 hover:bg-slate-800/80 hover:text-amber-200 sm:px-4 sm:py-1.5 sm:text-xs'
         >
           跳过 · 进博客 →
         </button>
       </div>
+
+      {/* Subtle bottom prompt when browser autoplay policy awaits first tap */}
+      {needsUnlock && !musicOn && (
+        <div className='pointer-events-none fixed inset-x-0 bottom-6 z-[101] flex justify-center px-4 pb-[env(safe-area-inset-bottom)]'>
+          <div className='animate-pulse rounded-full border border-amber-300/45 bg-slate-950/70 px-4 py-1.5 text-xs font-medium text-amber-200 shadow-lg backdrop-blur-md'>
+            🔊 轻点屏幕任意处，立即开启高燃圣诞配乐
+          </div>
+        </div>
+      )}
     </div>
   )
 }
@@ -1192,10 +1204,12 @@ export default function ChristmasTreeExperience() {
     }
   }, [getEngine])
 
-  // Only auto-unlock audio on first gesture while in the intro screen (never unexpectedly while reading)
+  // Only auto-unlock audio on first gesture while in the intro screen (ignore clicks on toggle/skip buttons)
   useEffect(() => {
     if (mode !== 'intro' || muted || !needsUnlock) return
-    const unlock = () => {
+    const unlock = (e: Event) => {
+      const target = e.target as HTMLElement | null
+      if (target?.closest('[data-music-toggle]')) return
       const eng = getEngine()
       eng.start(true).then((ok) => {
         if (ok) {
@@ -1222,12 +1236,14 @@ export default function ChristmasTreeExperience() {
       setNeedsUnlock(false)
     } else {
       setMuted(false)
-      eng.start(false).then((ok) => {
+      const reset = mode === 'intro' && needsUnlock
+      eng.start(reset).then((ok) => {
+        if (ok && reset) eng.resetIntroClock()
         setMusicOn(ok)
         setNeedsUnlock(!ok)
       })
     }
-  }, [musicOn, getEngine])
+  }, [musicOn, mode, needsUnlock, getEngine])
 
   // 动画播放完毕（或点击跳过）进入博客阅读时：自动淡出关闭配乐
   const finishIntro = useCallback(() => {
