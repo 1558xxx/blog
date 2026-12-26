@@ -62,50 +62,67 @@ const MEMORY_BADGE: Record<MemorySource['kind'], string> = {
   recap: 'L2 对话摘要'
 }
 
-/** Render simple markdown links [text](url) and **bold** safely inside answer paragraphs */
+/** Render simple markdown links [text](url), **bold**, `code`, and bullet lists cleanly */
+function renderInlineTokens(text: string) {
+  const tokens = text.split(/(\[[^\]]+\]\([^)]+\)|\*\*[^*]+\*\*|`[^`]+`)/g)
+  return tokens.map((tok, i) => {
+    const linkMatch = tok.match(/^\[([^\]]+)\]\(([^)]+)\)$/)
+    if (linkMatch) {
+      const href = linkMatch[2]
+      const external = /^https?:\/\//i.test(href)
+      return (
+        <a
+          key={i}
+          href={href}
+          target={external ? '_blank' : undefined}
+          rel={external ? 'noreferrer' : undefined}
+          className='font-medium text-primary underline decoration-primary/40 underline-offset-2 hover:decoration-primary'
+        >
+          {linkMatch[1]}
+        </a>
+      )
+    }
+    const boldMatch = tok.match(/^\*\*([^*]+)\*\*$/)
+    if (boldMatch) {
+      return (
+        <strong key={i} className='font-semibold text-foreground'>
+          {boldMatch[1]}
+        </strong>
+      )
+    }
+    const codeMatch = tok.match(/^`([^`]+)`$/)
+    if (codeMatch) {
+      return (
+        <code
+          key={i}
+          className='mx-0.5 rounded border border-border/70 bg-muted/80 px-1.5 py-0.5 font-mono text-[12px] text-primary'
+        >
+          {codeMatch[1]}
+        </code>
+      )
+    }
+    return <span key={i}>{tok}</span>
+  })
+}
+
 function renderAnswerLines(text: string) {
   return text.split('\n').map((line, idx) => {
     const trimmed = line.trim()
     if (!trimmed) return <div key={idx} className='h-2' />
 
-    const tokens = line.split(/(\[[^\]]+\]\([^)]+\)|\*\*[^*]+\*\*|`[^`]+`)/g)
+    const bulletMatch = trimmed.match(/^[-*•]\s+(.*)$/)
+    if (bulletMatch) {
+      return (
+        <div key={idx} className='flex items-start gap-2 pl-1 leading-relaxed'>
+          <span className='mt-2 size-1.5 shrink-0 rounded-full bg-primary/70' />
+          <div className='min-w-0 flex-1'>{renderInlineTokens(bulletMatch[1])}</div>
+        </div>
+      )
+    }
+
     return (
       <p key={idx} className='m-0 leading-relaxed'>
-        {tokens.map((tok, i) => {
-          const linkMatch = tok.match(/^\[([^\]]+)\]\(([^)]+)\)$/)
-          if (linkMatch) {
-            const href = linkMatch[2]
-            const external = /^https?:\/\//i.test(href)
-            return (
-              <a
-                key={i}
-                href={href}
-                target={external ? '_blank' : undefined}
-                rel={external ? 'noreferrer' : undefined}
-                className='font-medium text-primary underline decoration-primary/40 underline-offset-2 hover:decoration-primary'
-              >
-                {linkMatch[1]}
-              </a>
-            )
-          }
-          const boldMatch = tok.match(/^\*\*([^*]+)\*\*$/)
-          if (boldMatch) {
-            return (
-              <strong key={i} className='font-semibold text-foreground'>
-                {boldMatch[1]}
-              </strong>
-            )
-          }
-          const codeMatch = tok.match(/^`([^`]+)`$/)
-          if (codeMatch) {
-            return (
-              <code key={i} className='rounded bg-muted px-1 py-0.5 font-mono text-[12px]'>
-                {codeMatch[1]}
-              </code>
-            )
-          }
-          return <span key={i}>{tok}</span>
-        })}
+        {renderInlineTokens(trimmed)}
       </p>
     )
   })
