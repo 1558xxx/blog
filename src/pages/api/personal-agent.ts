@@ -304,7 +304,7 @@ async function callDashScopeChat(params: {
 
   const systemPrompt =
     params.lang === 'en'
-      ? `You are Qingfeng's Personal Agent ("清风酱") embedded on 清欢的博客 (qingfengblog.top).
+      ? `You are Qinghuan's Personal Agent embedded on 清欢的博客 (qingfengblog.top).
 Answer concisely using the retrieved blog posts and Personal Agent memories (recent conversations, state slots, semantic memories, and recaps) below.
 - Always cite matching blog posts using markdown links like [Title](/blog/...).
 - When the user asks about recent conversations or progress, prioritize the retrieved Personal Agent memories.
@@ -315,7 +315,7 @@ ${blogContext}
 
 === Retrieved Personal Agent Memories (Neon Track A) ===
 ${memContext}`
-      : `你是接入在「清欢的博客（qingfengblog.top）」首页的 Personal Agent（清风酱小助理）。
+      : `你是接入在「清欢的博客（qingfengblog.top）」首页的 Personal Agent。
 请结合下面检索到的【站内博客内容】与【Personal Agent 记忆库（含近期对话、状态槽、长期语义记忆与对话摘要）】简洁、准确地回答用户问题：
 1. 提到站内博客文章时，请使用 Markdown 链接标注出处，例如 [文章标题](/blog/...)。
 2. 如果用户在问“最近的对话”“最近在做什么”“博客记忆”等，请优先基于【Personal Agent 记忆库】如实归纳，并关联到相关博客文章。

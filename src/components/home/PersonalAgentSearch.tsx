@@ -172,7 +172,7 @@ export default function PersonalAgentSearch({ lang = 'zh' }: Props) {
             <span className='relative inline-flex size-2 rounded-full bg-emerald-500' />
           </span>
           <h2 className='m-0 text-sm font-semibold text-foreground sm:text-base'>
-            {isEn ? 'Personal Agent · Blog & Memory Search' : '清风酱 · Personal Agent 博客与记忆检索'}
+            {isEn ? 'Personal Agent · Blog & Memory Search' : 'Personal Agent · 博客与记忆检索'}
           </h2>
         </div>
         <div className='flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground'>
