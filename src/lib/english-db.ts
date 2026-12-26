@@ -77,6 +77,26 @@ export async function ensureEnglishSchema(sql: NeonSql): Promise<void> {
       updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )
   `
+  // 写入小陈的永久长期记忆（幂等检查，绝不重复写入）
+  const permanentMemories: Array<[string, string]> = [
+    [
+      '核心档案',
+      '河南专升本美术生，美术专业课已考完，预计 3 月份左右考试，目前只需专攻英语这一门'
+    ],
+    [
+      '核心档案',
+      '英语基础比较薄弱，讲解必须从零基础开始、耐心仔细，用大白话把每一步掰开讲透，少用晦涩术语'
+    ]
+  ]
+  for (const [category, content] of permanentMemories) {
+    await sql`
+      INSERT INTO xiaochen_english_memories (category, content, updated_at)
+      SELECT ${category}, ${content}, NOW()
+      WHERE NOT EXISTS (
+        SELECT 1 FROM xiaochen_english_memories WHERE content = ${content}
+      )
+    `
+  }
   schemaReady = true
 }
 

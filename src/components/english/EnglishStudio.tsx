@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react'
 
 interface ChatMsg {
   id: number
   role: 'user' | 'assistant'
   content: string
   study_date: string
+  imagePreview?: string
 }
 
 interface MemoryItem {
@@ -24,11 +25,41 @@ interface DigestItem {
 }
 
 const QUICK_PROMPTS = [
-  '帮我纠正这句英语：I very like play basketball.',
-  '地道口语里“我有点累了”除了 I am tired 还能怎么说？',
-  '帮我拆解一下定语从句怎么用才不晕',
-  '用英文和我模拟一段点咖啡的日常对话'
+  '河南专升本英语零基础，我现在每天应该怎么学？',
+  '帮我从零基础讲一下一般现在时和一般过去时的区别',
+  '帮我纠正这句英语：I very like draw picture.',
+  '河南专升本英语阅读看不懂长句子怎么办？'
 ]
+
+/** 前端 Canvas 轻度压缩相册图片（最大宽 1280px，JPEG 0.78），确保手机端上传飞快 */
+function compressImageToDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onerror = () => reject(new Error('读取图片失败'))
+    reader.onload = () => {
+      const img = new Image()
+      img.onerror = () => reject(new Error('图片格式不支持'))
+      img.onload = () => {
+        const maxW = 1280
+        const scale = img.width > maxW ? maxW / img.width : 1
+        const w = Math.max(1, Math.round(img.width * scale))
+        const h = Math.max(1, Math.round(img.height * scale))
+        const canvas = document.createElement('canvas')
+        canvas.width = w
+        canvas.height = h
+        const ctx = canvas.getContext('2d')
+        if (!ctx) {
+          resolve(String(reader.result ?? ''))
+          return
+        }
+        ctx.drawImage(img, 0, 0, w, h)
+        resolve(canvas.toDataURL('image/jpeg', 0.78))
+      }
+      img.src = String(reader.result ?? '')
+    }
+    reader.readAsDataURL(file)
+  })
+}
 
 function renderSimpleText(text: string) {
   return text.split('\n').map((line, idx) => {
@@ -61,12 +92,14 @@ export default function EnglishStudio() {
   const [digests, setDigests] = useState<DigestItem[]>([])
   const [today, setToday] = useState('')
   const [input, setInput] = useState('')
+  const [pendingImage, setPendingImage] = useState<string | null>(null)
   const [loadingInit, setLoadingInit] = useState(true)
   const [sending, setSending] = useState(false)
   const [summarizing, setSummarizing] = useState(false)
   const [showMemories, setShowMemories] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
   const chatEndRef = useRef<HTMLDivElement | null>(null)
+  const fileInputRef = useRef<HTMLInputElement | null>(null)
 
   async function loadAll() {
     try {
@@ -101,18 +134,39 @@ export default function EnglishStudio() {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
   }, [messages.length, sending])
 
-  async function sendMessage(raw: string) {
+  async function handleFileChange(e: ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0]
+    e.target.value = ''
+    if (!file) return
+    if (!file.type.startsWith('image/')) {
+      setNotice('请选择图片文件（支持手机相册照片或截屏）。')
+      return
+    }
+    try {
+      setNotice(null)
+      const dataUrl = await compressImageToDataUrl(file)
+      setPendingImage(dataUrl)
+    } catch {
+      setNotice('图片处理失败，请换一张重试。')
+    }
+  }
+
+  async function sendMessage(raw: string, overrideImage?: string | null) {
     const text = raw.trim()
-    if (!text || sending) return
+    const imgToSend = overrideImage !== undefined ? overrideImage : pendingImage
+    if ((!text && !imgToSend) || sending) return
     setInput('')
+    setPendingImage(null)
     setNotice(null)
     setSending(true)
 
+    const displayText = text || '请帮我看看这张图里的英语题目，从零基础一步一步讲给我听。'
     const userMsg: ChatMsg = {
       id: Date.now(),
       role: 'user',
-      content: text,
-      study_date: today
+      content: displayText,
+      study_date: today,
+      imagePreview: imgToSend ?? undefined
     }
     const botTempId = Date.now() + 1
     const botMsg: ChatMsg = {
@@ -127,7 +181,10 @@ export default function EnglishStudio() {
       const res = await fetch('/api/english/chat', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ message: text })
+        body: JSON.stringify({
+          message: text,
+          imageDataUrl: imgToSend ?? undefined
+        })
       })
 
       if (!res.ok || !res.body) {
@@ -297,10 +354,17 @@ export default function EnglishStudio() {
                         : 'rounded-bl-sm border border-border bg-background text-foreground'
                     }`}
                   >
+                    {m.imagePreview && (
+                      <img
+                        src={m.imagePreview}
+                        alt='上传的英语题目图片'
+                        className='mb-2 max-h-52 w-auto rounded-xl border border-white/20 object-contain'
+                      />
+                    )}
                     {m.content ? (
                       <div className='space-y-1'>{renderSimpleText(m.content)}</div>
                     ) : (
-                      <span className='text-xs text-muted-foreground'>思考中...</span>
+                      <span className='text-xs text-muted-foreground'>正在看图思考中...</span>
                     )}
                     <div
                       className={`mt-1 text-right font-mono text-[10px] ${
@@ -339,17 +403,53 @@ export default function EnglishStudio() {
             </div>
           )}
 
-          <form onSubmit={handleSubmit} className='flex gap-2'>
+          {pendingImage && (
+            <div className='mb-2.5 flex items-center gap-3 rounded-xl border border-border bg-muted/20 p-2'>
+              <img
+                src={pendingImage}
+                alt='待发送图片预览'
+                className='h-14 w-14 rounded-lg border border-border object-cover'
+              />
+              <div className='min-w-0 flex-1 text-xs text-muted-foreground'>
+                已选择题目/笔记图片，可直接点发送，或补充你的疑问一起发。
+              </div>
+              <button
+                type='button'
+                onClick={() => setPendingImage(null)}
+                className='cursor-pointer rounded-lg border border-border bg-background px-2 py-1 text-xs text-muted-foreground hover:text-foreground'
+              >
+                移除
+              </button>
+            </div>
+          )}
+
+          <form onSubmit={handleSubmit} className='flex items-center gap-2'>
+            <input
+              ref={fileInputRef}
+              type='file'
+              accept='image/*'
+              onChange={(e) => void handleFileChange(e)}
+              className='hidden'
+            />
+            <button
+              type='button'
+              disabled={sending}
+              onClick={() => fileInputRef.current?.click()}
+              title='从手机相册选择图片或拍照提问'
+              className='shrink-0 cursor-pointer rounded-xl border border-border bg-muted/20 px-3 py-2.5 text-sm font-medium text-foreground transition-colors hover:border-primary/50 hover:bg-muted/40 disabled:opacity-50'
+            >
+              📷 传图
+            </button>
             <input
               type='text'
               value={input}
               onChange={(e) => setInput(e.target.value)}
-              placeholder='输入你的英语问题、想翻译的句子，或说“帮我总结今天的学习方法”...'
+              placeholder='打字提问，或点左侧“传图”从手机相册拍题问我...'
               className='min-w-0 flex-1 rounded-xl border border-border bg-muted/20 px-3.5 py-2.5 text-sm text-foreground outline-none transition-colors focus:border-primary focus:bg-background'
             />
             <button
               type='submit'
-              disabled={sending || !input.trim()}
+              disabled={sending || (!input.trim() && !pendingImage)}
               className='shrink-0 cursor-pointer rounded-xl bg-primary px-4 py-2.5 text-sm font-medium text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-50'
             >
               {sending ? '回复中...' : '发送'}

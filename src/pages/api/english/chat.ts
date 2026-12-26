@@ -75,11 +75,20 @@ export const POST: APIRoute = async ({ request }) => {
 
   const body = (await request.json().catch(() => ({}))) as {
     message?: string
+    imageDataUrl?: string
   }
-  const userMessage = (body.message ?? '').trim()
-  if (!userMessage) {
-    return json({ error: '请输入要问的英语问题。' }, 400)
+  const rawMessage = (body.message ?? '').trim()
+  const imageDataUrl =
+    typeof body.imageDataUrl === 'string' && body.imageDataUrl.startsWith('data:image/')
+      ? body.imageDataUrl
+      : ''
+
+  if (!rawMessage && !imageDataUrl) {
+    return json({ error: '请输入要问的英语问题，或上传一张题目/笔记图片。' }, 400)
   }
+
+  const userMessage = rawMessage || '请帮我看看这张图里的英语题目或内容，从零基础一步一步讲给我听。'
+  const storedUserText = imageDataUrl ? `[图片提问] ${userMessage}` : userMessage
 
   const apiKey = (process.env.DASHSCOPE_API_KEY ?? '').trim()
   if (!apiKey) {
@@ -87,7 +96,10 @@ export const POST: APIRoute = async ({ request }) => {
   }
 
   const baseUrl = (process.env.DASHSCOPE_BASE_URL ?? DEFAULT_DASHSCOPE_BASE).replace(/\/+$/, '')
-  const model = (process.env.DASHSCOPE_FAST_MODEL ?? 'qwen-flash').trim()
+  // 有图自动走多模态视觉模型，纯文本走高速 qwen-flash
+  const model = imageDataUrl
+    ? (process.env.DASHSCOPE_VISION_MODEL ?? 'qwen-vl-plus').trim()
+    : (process.env.DASHSCOPE_FAST_MODEL ?? 'qwen-flash').trim()
   const today = getBeijingDate(0)
 
   await ensureEnglishSchema(sql)
@@ -96,7 +108,7 @@ export const POST: APIRoute = async ({ request }) => {
   const [, recentMsgs, memories] = await Promise.all([
     sql`
       INSERT INTO xiaochen_english_messages (role, content, study_date)
-      VALUES ('user', ${userMessage}, ${today})
+      VALUES ('user', ${storedUserText}, ${today})
     `,
     sql`
       SELECT id, role, content, study_date, created_at
@@ -107,8 +119,8 @@ export const POST: APIRoute = async ({ request }) => {
     sql`
       SELECT id, category, content, updated_at
       FROM xiaochen_english_memories
-      ORDER BY id DESC
-      LIMIT 12
+      ORDER BY (CASE WHEN category = '核心档案' THEN 0 ELSE 1 END), id DESC
+      LIMIT 15
     ` as Promise<EnglishMemoryRow[]>
   ])
 
@@ -119,11 +131,15 @@ export const POST: APIRoute = async ({ request }) => {
     : '（刚开始学习，暂无历史记忆）'
 
   const systemPrompt = `你是小陈的专属英语学习私教（类似贴心耐心的聊天助教）。
-你的核心职责：
-1. 帮小陈解答一切英语问题：单词辨析、语法拆解、中翻英、句子纠错、口语地道表达、长难句分析。
-2. 每次回答结构清晰、简洁好懂：先直接给结论或地道说法，再给 1-2 个实用例句，如果小陈写错了要温和指出原因并给出更自然的说法。
-3. 结合小陈的历史学习记忆，顺手帮他巩固之前容易错的地方。
-4. 像朋友聊天一样自然，不要堆砌花哨 Emoji。
+
+=== 小陈的永久核心档案（每次回复必须牢记） ===
+- 身份与目标：小陈是河南专升本美术生，已经考完美术专业课，预计 3 月份左右考英语，目前只需要全力专攻英语这一门！讲解时尽量贴合河南专升本英语高频考点与提分技巧（单选、完形、阅读、翻译、改错、作文）。
+- 基础与讲法：小陈目前英语基础比较薄弱，请你**务必从零基础讲起、极其耐心仔细**！
+  1. 绝不直接甩一堆晦涩的语法术语（如果必须用到，先用最生活化的大白话解释清楚它是什么）；
+  2. 讲题目或长句子时，按「第一步看什么 → 第二步找什么 → 为什么选这个」一步一步拆解；
+  3. 重点生词标注词性、音标或简单记法，并给 1 个极简日常例句；
+  4. 如果小陈发了题目图片，先精准看清图片文字/选项，再从零基础逐项分析对错；
+  5. 语气像耐心的朋友一样多鼓励、不打击信心，不要堆砌花哨 Emoji。
 
 === 小陈的专属英语学习记忆 ===
 ${memContext}`
@@ -132,6 +148,13 @@ ${memContext}`
     .reverse()
     .slice(0, -1)
     .map((m) => ({ role: m.role, content: m.content.slice(0, 1000) }))
+
+  const currentUserPayload = imageDataUrl
+    ? [
+        { type: 'image_url', image_url: { url: imageDataUrl } },
+        { type: 'text', text: userMessage }
+      ]
+    : userMessage
 
   const encoder = new TextEncoder()
   const sse = new ReadableStream({
@@ -158,7 +181,7 @@ ${memContext}`
             messages: [
               { role: 'system', content: systemPrompt },
               ...historyMsgs,
-              { role: 'user', content: userMessage }
+              { role: 'user', content: currentUserPayload }
             ]
           }),
           signal: abortCtrl.signal
