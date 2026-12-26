@@ -16,8 +16,8 @@ import {
   generateDailyDigest,
   getBeijingDate,
   getNeonSql,
+  listActiveMemories,
   type EnglishDigestRow,
-  type EnglishMemoryRow,
   type EnglishMessageRow
 } from '@/lib/english-db'
 
@@ -55,12 +55,7 @@ export const GET: APIRoute = async () => {
         ORDER BY id DESC
         LIMIT 30
       ` as Promise<EnglishMessageRow[]>,
-      sql`
-        SELECT id, category, content, updated_at
-        FROM xiaochen_english_memories
-        ORDER BY (CASE WHEN category = '核心档案' THEN 0 ELSE 1 END), id DESC
-        LIMIT 20
-      ` as Promise<EnglishMemoryRow[]>,
+      listActiveMemories(sql),
       sql`
         SELECT id, study_date, title, summary_md, msg_count, updated_at
         FROM xiaochen_english_digests
@@ -143,12 +138,7 @@ export const POST: APIRoute = async ({ request, url }) => {
       ORDER BY id DESC
       LIMIT 12
     ` as Promise<EnglishMessageRow[]>,
-    sql`
-      SELECT id, category, content, updated_at
-      FROM xiaochen_english_memories
-      ORDER BY (CASE WHEN category = '核心档案' THEN 0 ELSE 1 END), id DESC
-      LIMIT 15
-    ` as Promise<EnglishMemoryRow[]>,
+    listActiveMemories(sql),
     enableSearch && !imageDataUrl && hasTinyFish && pastedUrls.length > 0
       ? Promise.all(pastedUrls.map((u) => tinyfishFetch(u, 4000))).then((arr) =>
           arr.filter((x): x is NonNullable<typeof x> => Boolean(x))

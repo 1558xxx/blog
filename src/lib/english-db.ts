@@ -12,8 +12,16 @@ export interface EnglishMemoryRow {
   id: number
   category: string
   content: string
+  origin: 'user' | 'model'
+  event_at: string | null
   updated_at: string
 }
+
+/** 借鉴 Joye facts.ts 的硬约束常量：防膨胀、防矛盾、防僵尸记忆 */
+export const MEMORY_ACTIVE_MAX = 30
+export const MEMORY_TEXT_MAX = 80
+export const MEMORY_EVENT_STALE_DAYS = 30
+export const MEMORY_MODEL_CATEGORIES = ['薄弱水平', '在学内容', '备考目标', '做题偏好'] as const
 
 export interface EnglishDigestRow {
   id: number
@@ -61,11 +69,19 @@ export async function ensureEnglishSchema(sql: NeonSql): Promise<void> {
   await sql`
     CREATE TABLE IF NOT EXISTS xiaochen_english_memories (
       id SERIAL PRIMARY KEY,
-      category TEXT NOT NULL DEFAULT '学习偏好',
+      category TEXT NOT NULL DEFAULT '在学内容',
       content TEXT NOT NULL,
+      origin TEXT NOT NULL DEFAULT 'model',
+      event_at TEXT,
+      expired_at TIMESTAMPTZ,
       updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )
   `
+  // 兼容旧表平滑迁移：补齐 Joye 风格的 origin / event_at / expired_at 字段
+  await sql`ALTER TABLE xiaochen_english_memories ADD COLUMN IF NOT EXISTS origin TEXT NOT NULL DEFAULT 'model'`
+  await sql`ALTER TABLE xiaochen_english_memories ADD COLUMN IF NOT EXISTS event_at TEXT`
+  await sql`ALTER TABLE xiaochen_english_memories ADD COLUMN IF NOT EXISTS expired_at TIMESTAMPTZ`
+  await sql`UPDATE xiaochen_english_memories SET origin = 'user' WHERE category = '核心档案' AND origin <> 'user'`
   await sql`
     CREATE TABLE IF NOT EXISTS xiaochen_english_digests (
       id SERIAL PRIMARY KEY,
@@ -106,14 +122,28 @@ export async function ensureEnglishSchema(sql: NeonSql): Promise<void> {
   ]
   for (const [category, content] of permanentMemories) {
     await sql`
-      INSERT INTO xiaochen_english_memories (category, content, updated_at)
-      SELECT ${category}, ${content}, NOW()
+      INSERT INTO xiaochen_english_memories (category, content, origin, updated_at)
+      SELECT ${category}, ${content}, 'user', NOW()
       WHERE NOT EXISTS (
-        SELECT 1 FROM xiaochen_english_memories WHERE content = ${content}
+        SELECT 1 FROM xiaochen_english_memories WHERE content = ${content} AND expired_at IS NULL
       )
     `
   }
   schemaReady = true
+}
+
+/** 统一读取活跃记忆（过滤已过期与超期 30 天的事件，origin='user' 置顶，严格 ≤ 30 条） */
+export async function listActiveMemories(sql: NeonSql): Promise<EnglishMemoryRow[]> {
+  await ensureEnglishSchema(sql)
+  const cutoffDate = getBeijingDate(-MEMORY_EVENT_STALE_DAYS)
+  return (await sql`
+    SELECT id, category, content, origin, event_at, updated_at
+    FROM xiaochen_english_memories
+    WHERE expired_at IS NULL
+      AND (event_at IS NULL OR event_at >= ${cutoffDate})
+    ORDER BY (CASE WHEN origin = 'user' THEN 0 ELSE 1 END), updated_at DESC, id DESC
+    LIMIT ${MEMORY_ACTIVE_MAX}
+  `) as EnglishMemoryRow[]
 }
 
 /** 把指定日期的聊天记录总结成一篇结构化的学习方法博客并存入 xiaochen_english_digests */
@@ -249,7 +279,12 @@ export async function autoSummarizePastDays(sql: NeonSql): Promise<number> {
   return generated
 }
 
-/** 从本轮对话中提炼小陈的专属英语学习记忆（带已有记忆比对：支持 skip / update 冲突合并 / insert） */
+/**
+ * 借鉴 Joye (qqbot) profiles/extract.ts 的结构化记忆更新器：
+ * - 固定 4 类模型标签（薄弱水平 / 在学内容 / 备考目标 / 做题偏好）+ 每条 <= 80 字
+ * - 严格 skip / add / update / expire 四动作，禁止篡改 origin='user' 核心档案
+ * - 活跃记忆硬上限 30 条，满额自动淘汰最老的 model 记忆，杜绝膨胀与矛盾
+ */
 export async function extractAndSaveMemory(
   sql: NeonSql,
   userText: string,
@@ -264,17 +299,12 @@ export async function extractAndSaveMemory(
   const timer = setTimeout(() => controller.abort(), 8000)
 
   try {
-    await ensureEnglishSchema(sql)
-    // 先读取已有记忆，防止重复写入或写出互相矛盾的记忆
-    const existing = (await sql`
-      SELECT id, category, content
-      FROM xiaochen_english_memories
-      ORDER BY (CASE WHEN category = '核心档案' THEN 0 ELSE 1 END), id DESC
-      LIMIT 20
-    `) as Array<{ id: number; category: string; content: string }>
-
+    const existing = await listActiveMemories(sql)
     const existingList = existing
-      .map((m) => `[id=${m.id}] (${m.category}) ${m.content}`)
+      .map(
+        (m) =>
+          `[id=${m.id} | ${m.origin === 'user' ? '核心不可改' : '可更新'}] (${m.category}) ${m.content}${m.event_at ? ` [日期:${m.event_at}]` : ''}`
+      )
       .join('\n')
 
     const res = await fetch(`${baseUrl}/chat/completions`, {
@@ -290,15 +320,17 @@ export async function extractAndSaveMemory(
         messages: [
           {
             role: 'system',
-            content: `你是英语学习记忆管理员，负责维护小陈的专属记忆表（防止重复和自相矛盾）。
+            content: `你是英语学习画像管理员（遵循严格的事实表协议，防止记忆膨胀和自相矛盾）。
 硬规则：
-1. 标记为「核心档案」的记忆是永久权威规则（如河南专升本纯笔试、不考听力和口语），绝不能覆盖或写出与之矛盾的记忆。
-2. 先对照下方【已有记忆】：
-   - 如果这轮对话没有新事实，或已有记忆已经涵盖，返回 {"action": "skip"}；
-   - 如果是对某条非核心档案旧记忆的补充/修正，返回 {"action": "update", "targetId": 旧条目的数字id, "category": "薄弱语法|重点词汇|做题方法|学习进展", "content": "合并后的不超过45字事实"}；
-   - 如果是全新且值得长期记住的薄弱点/高频错词，返回 {"action": "insert", "category": "薄弱语法|重点词汇|做题方法|学习进展", "content": "不超过45字的简洁事实"}。
+1. 标有「核心不可改」的记忆是永久权威规则（例如河南专升本纯笔试、不考听力和口语），绝不能修改、过期或写出与之矛盾的事实。
+2. 允许的模型标签只有 4 个：薄弱水平、在学内容、备考目标、做题偏好。每条内容必须 <= 80 字，简明客观。
+3. 对照下方【当前活跃记忆（上限 30 条）】，只返回 1 个 JSON 动作：
+   - 无需记录或已涵盖：{"action": "skip"}
+   - 新增全新事实：{"action": "add", "category": "薄弱水平|在学内容|备考目标|做题偏好", "content": "<=80字", "eventAt": "YYYY-MM-DD或null"}
+   - 合并/修正某条「可更新」旧记忆：{"action": "update", "targetId": 数字id, "category": "...", "content": "<=80字"}
+   - 某条旧薄弱点已掌握或已过时：{"action": "expire", "targetId": 数字id}
 
-=== 已有记忆 ===
+=== 当前活跃记忆 ===
 ${existingList}`
           },
           {
@@ -316,32 +348,64 @@ ${existingList}`
     const raw = (data.choices?.[0]?.message?.content ?? '').trim()
     if (!raw) return
     const parsed = JSON.parse(raw) as {
-      action?: 'skip' | 'update' | 'insert'
+      action?: 'skip' | 'add' | 'update' | 'expire'
       targetId?: number
       category?: string
       content?: string
+      eventAt?: string | null
     }
-    const content = (parsed.content ?? '').trim().slice(0, 120)
-    const category = (parsed.category ?? '学习记录').slice(0, 20)
-    if (!content || content.length < 4 || parsed.action === 'skip') return
+    if (!parsed.action || parsed.action === 'skip') return
 
-    if (parsed.action === 'update' && typeof parsed.targetId === 'number') {
-      const target = existing.find((m) => m.id === parsed.targetId)
-      // 严禁覆写核心档案
-      if (target && target.category !== '核心档案') {
+    // 校验 targetId（严禁改动 origin='user' 核心档案）
+    const target =
+      typeof parsed.targetId === 'number' ? existing.find((m) => m.id === parsed.targetId) : undefined
+
+    if (parsed.action === 'expire') {
+      if (target && target.origin !== 'user') {
         await sql`
           UPDATE xiaochen_english_memories
-          SET category = ${category}, content = ${content}, updated_at = NOW()
-          WHERE id = ${parsed.targetId}
+          SET expired_at = NOW(), updated_at = NOW()
+          WHERE id = ${target.id} AND origin <> 'user'
         `
-        return
       }
+      return
     }
 
-    if (parsed.action === 'insert') {
+    const content = (parsed.content ?? '').trim().slice(0, MEMORY_TEXT_MAX)
+    const rawCat = (parsed.category ?? '').trim()
+    const category = (MEMORY_MODEL_CATEGORIES as readonly string[]).includes(rawCat)
+      ? rawCat
+      : '在学内容'
+    const eventAt =
+      typeof parsed.eventAt === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(parsed.eventAt.trim())
+        ? parsed.eventAt.trim()
+        : null
+    if (content.length < 4) return
+
+    if (parsed.action === 'update' && target && target.origin !== 'user') {
       await sql`
-        INSERT INTO xiaochen_english_memories (category, content, updated_at)
-        VALUES (${category}, ${content}, NOW())
+        UPDATE xiaochen_english_memories
+        SET category = ${category}, content = ${content}, event_at = COALESCE(${eventAt}, event_at), updated_at = NOW()
+        WHERE id = ${target.id} AND origin <> 'user'
+      `
+      return
+    }
+
+    if (parsed.action === 'add') {
+      // 硬上限守门：若活跃数已达 30 条，先自动淘汰最老的一条 model 记忆
+      if (existing.length >= MEMORY_ACTIVE_MAX) {
+        const oldestModel = [...existing].reverse().find((m) => m.origin !== 'user')
+        if (oldestModel) {
+          await sql`
+            UPDATE xiaochen_english_memories
+            SET expired_at = NOW(), updated_at = NOW()
+            WHERE id = ${oldestModel.id} AND origin <> 'user'
+          `
+        }
+      }
+      await sql`
+        INSERT INTO xiaochen_english_memories (category, content, origin, event_at, updated_at)
+        VALUES (${category}, ${content}, 'model', ${eventAt}, NOW())
       `
     }
   } catch {
