@@ -101,6 +101,7 @@ export default function EnglishStudio() {
   const [sending, setSending] = useState(false)
   const [summarizing, setSummarizing] = useState(false)
   const [showMemories, setShowMemories] = useState(false)
+  const [statusText, setStatusText] = useState('思考中...')
   const [notice, setNotice] = useState<string | null>(null)
   const chatEndRef = useRef<HTMLDivElement | null>(null)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
@@ -162,6 +163,7 @@ export default function EnglishStudio() {
     setInput('')
     setPendingImage(null)
     setNotice(null)
+    setStatusText(imgToSend ? '正在识图分析...' : '思考中...')
     setSending(true)
 
     const displayText = text || '请帮我看看这张图里的英语题目，从零基础一步一步讲给我听。'
@@ -221,7 +223,9 @@ export default function EnglishStudio() {
           if (!dataStr) continue
           try {
             const payload = JSON.parse(dataStr) as { text?: string; digest?: DigestItem }
-            if (evType === 'delta' && payload.text) {
+            if (evType === 'status' && payload.text) {
+              setStatusText(payload.text)
+            } else if (evType === 'delta' && payload.text) {
               acc += payload.text
               setMessages((prev) =>
                 prev.map((m) => (m.id === botTempId ? { ...m, content: acc } : m))
@@ -373,7 +377,7 @@ export default function EnglishStudio() {
                         <MarkdownView content={m.content} cleanChat />
                       )
                     ) : (
-                      <span className='text-xs text-muted-foreground'>正在看图思考中...</span>
+                      <span className='text-xs text-muted-foreground'>{statusText}</span>
                     )}
                     <div
                       className={`mt-1 text-right font-mono text-[10px] ${

@@ -1,6 +1,7 @@
 import type { APIRoute } from 'astro'
 import { getCollection } from 'astro:content'
 import { neon } from '@neondatabase/serverless'
+import { streamDashScopeReliable } from '@/lib/dashscope-stream'
 import {
   extractUrls,
   formatWebContext,
@@ -433,65 +434,18 @@ async function streamDashScopeChat(
   },
   onDelta: (chunk: string) => void
 ): Promise<boolean> {
-  const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), 25000)
-
-  try {
-    const res = await fetch(`${params.baseUrl}/chat/completions`, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        authorization: `Bearer ${params.apiKey}`
-      },
-      body: JSON.stringify({
-        model: params.model,
-        messages: buildChatMessages(params),
-        temperature: 0.3,
-        stream: true
-      }),
-      signal: controller.signal
-    })
-
-    if (!res.ok || !res.body) return false
-
-    const reader = res.body.getReader()
-    const decoder = new TextDecoder()
-    let buffer = ''
-    let gotText = false
-
-    while (true) {
-      const { value, done } = await reader.read()
-      if (done) break
-      buffer += decoder.decode(value, { stream: true })
-      const lines = buffer.split('\n')
-      buffer = lines.pop() ?? ''
-
-      for (const rawLine of lines) {
-        const line = rawLine.trim()
-        if (!line.startsWith('data:')) continue
-        const payload = line.slice(5).trim()
-        if (!payload || payload === '[DONE]') continue
-        try {
-          const parsed = JSON.parse(payload) as {
-            choices?: Array<{ delta?: { content?: string | null } }>
-          }
-          const delta = parsed.choices?.[0]?.delta?.content
-          if (delta) {
-            gotText = true
-            onDelta(delta)
-          }
-        } catch {
-          // ignore malformed partial chunk
-        }
-      }
-    }
-
-    return gotText
-  } catch {
-    return false
-  } finally {
-    clearTimeout(timer)
-  }
+  const models = [params.model, 'qwen-plus'].filter((v, i, arr) => Boolean(v) && arr.indexOf(v) === i)
+  const res = await streamDashScopeReliable({
+    baseUrl: params.baseUrl,
+    apiKey: params.apiKey,
+    models,
+    messages: buildChatMessages(params),
+    temperature: 0.3,
+    timeoutMs: 22000,
+    connectTimeoutMs: 4500,
+    onDelta
+  })
+  return res.ok
 }
 
 async function callDashScopeChat(params: {

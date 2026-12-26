@@ -226,13 +226,15 @@ ${memContext}${webContext ? `\n\n${webContext}` : ''}`
         apiKey,
         models: modelCandidates,
         temperature: 0.35,
-        timeoutMs: imageDataUrl ? 45000 : 25000,
+        timeoutMs: imageDataUrl ? 40000 : 20000,
+        connectTimeoutMs: 4500,
         enableSearch: enableSearch && !imageDataUrl,
         messages: [
           { role: 'system', content: systemPrompt },
           ...historyMsgs,
           { role: 'user', content: currentUserPayload }
         ],
+        onStatus: (statusText) => send('status', { text: statusText }),
         onDelta: (chunk) => {
           const clean = stripNoiseSymbols(chunk)
           if (!clean) return

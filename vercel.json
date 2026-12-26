@@ -1,6 +1,6 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "regions": ["sin1"],
+  "regions": ["hkg1"],
   "installCommand": "bun install --frozen-lockfile",
   "buildCommand": "rm -f node_modules/.astro/data-store.json && bun run build",
   "ignoreCommand": "bash scripts/vercel/ignore-build.sh"
