@@ -77,6 +77,14 @@ export async function ensureEnglishSchema(sql: NeonSql): Promise<void> {
       updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )
   `
+  await sql`
+    CREATE TABLE IF NOT EXISTS xiaochen_english_images (
+      id TEXT PRIMARY KEY,
+      mime TEXT NOT NULL DEFAULT 'image/jpeg',
+      data_b64 TEXT NOT NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `
   // 写入小陈的永久长期记忆（幂等检查，绝不重复写入）
   const permanentMemories: Array<[string, string]> = [
     [

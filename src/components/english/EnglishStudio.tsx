@@ -31,7 +31,7 @@ const QUICK_PROMPTS = [
   '河南专升本英语阅读看不懂长句子怎么办？'
 ]
 
-/** 前端 Canvas 轻度压缩相册图片（最大宽 1280px，JPEG 0.78），确保手机端上传飞快 */
+/** 前端 Canvas 双向压缩（最长边 ≤ 1024px，自适应压到 ≤ 150KB），竖拍/横拍都秒传 */
 function compressImageToDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader()
@@ -40,8 +40,9 @@ function compressImageToDataUrl(file: File): Promise<string> {
       const img = new Image()
       img.onerror = () => reject(new Error('图片格式不支持'))
       img.onload = () => {
-        const maxW = 1280
-        const scale = img.width > maxW ? maxW / img.width : 1
+        const maxDim = 1024
+        const longest = Math.max(img.width, img.height)
+        const scale = longest > maxDim ? maxDim / longest : 1
         const w = Math.max(1, Math.round(img.width * scale))
         const h = Math.max(1, Math.round(img.height * scale))
         const canvas = document.createElement('canvas')
@@ -53,11 +54,35 @@ function compressImageToDataUrl(file: File): Promise<string> {
           return
         }
         ctx.drawImage(img, 0, 0, w, h)
-        resolve(canvas.toDataURL('image/jpeg', 0.78))
+        let out = canvas.toDataURL('image/jpeg', 0.72)
+        if (out.length > 200_000) {
+          out = canvas.toDataURL('image/jpeg', 0.55)
+        }
+        resolve(out)
       }
       img.src = String(reader.result ?? '')
     }
     reader.readAsDataURL(file)
+  })
+}
+
+/** 将当前预览图顺时针旋转 90°（方便把横拍试卷转正，大幅提升看图识题准确率） */
+function rotateDataUrl90(dataUrl: string): Promise<string> {
+  return new Promise((resolve) => {
+    const img = new Image()
+    img.onload = () => {
+      const canvas = document.createElement('canvas')
+      canvas.width = img.height
+      canvas.height = img.width
+      const ctx = canvas.getContext('2d')
+      if (!ctx) return resolve(dataUrl)
+      ctx.translate(canvas.width / 2, canvas.height / 2)
+      ctx.rotate(Math.PI / 2)
+      ctx.drawImage(img, -img.width / 2, -img.height / 2)
+      resolve(canvas.toDataURL('image/jpeg', 0.72))
+    }
+    img.onerror = () => resolve(dataUrl)
+    img.src = dataUrl
   })
 }
 
@@ -411,8 +436,18 @@ export default function EnglishStudio() {
                 className='h-14 w-14 rounded-lg border border-border object-cover'
               />
               <div className='min-w-0 flex-1 text-xs text-muted-foreground'>
-                已选择题目/笔记图片，可直接点发送，或补充你的疑问一起发。
+                已选择题目图片（横拍可点「旋转」转正，识题更准）。
               </div>
+              <button
+                type='button'
+                onClick={async () => {
+                  const rotated = await rotateDataUrl90(pendingImage)
+                  setPendingImage(rotated)
+                }}
+                className='cursor-pointer rounded-lg border border-border bg-background px-2 py-1 text-xs text-foreground hover:border-primary/50'
+              >
+                ↻ 旋转
+              </button>
               <button
                 type='button'
                 onClick={() => setPendingImage(null)}
