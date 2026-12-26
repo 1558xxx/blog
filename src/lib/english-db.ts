@@ -94,6 +94,10 @@ export async function ensureEnglishSchema(sql: NeonSql): Promise<void> {
     [
       '核心档案',
       '英语基础比较薄弱，讲解必须从零基础开始、耐心仔细，用大白话把每一步掰开讲透，少用晦涩术语'
+    ],
+    [
+      '核心档案',
+      '回答尽量简短，把大问题拆成小步讲；遇到多道题时每次只讲 1 到 2 题，讲完问小陈听懂了没、是否继续讲下一题'
     ]
   ]
   for (const [category, content] of permanentMemories) {
