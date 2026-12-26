@@ -85,11 +85,15 @@ export async function ensureEnglishSchema(sql: NeonSql): Promise<void> {
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )
   `
-  // 写入小陈的永久长期记忆（幂等检查，绝不重复写入）
+  // 写入小陈的永久核心档案（L0 权威硬约束，幂等检查绝不重复写入）
   const permanentMemories: Array<[string, string]> = [
     [
       '核心档案',
       '河南专升本美术生，美术专业课已考完，预计 3 月份左右考试，目前只需专攻英语这一门'
+    ],
+    [
+      '核心档案',
+      '河南专升本英语是纯笔试，完全不考听力和口语，只考单选、完形、阅读、判断正误、翻译、改错和作文；所有建议必须围绕笔试拿分，严禁建议练听力或练口语'
     ],
     [
       '核心档案',
@@ -164,7 +168,8 @@ export async function generateDailyDigest(
    - ## 语法与表达纠错（指出今天容易卡壳或写错的地方，给出正确写法）
    - ## 专属学习方法建议（针对今天的真实提问，给出 2-3 条明天就能直接照做的具体练习方法）
    - ## 明日复习小测（出 2 道极简小练习帮助巩固）
-3. 风格自然务实，不要堆砌 Emoji，不要空喊口号。`
+3. 严格遵守硬约束：河南专升本英语是纯笔试（不考听力、不考口语），所有复习建议必须聚焦笔试拿分（看词认义、单选语法、阅读定位、翻译、作文），严禁出现练听力或练口语的建议。
+4. 风格自然务实，严禁使用 Emoji 和感叹号，不要空喊口号。`
             },
             {
               role: 'user',
@@ -244,7 +249,7 @@ export async function autoSummarizePastDays(sql: NeonSql): Promise<number> {
   return generated
 }
 
-/** 从本轮对话中自动提炼小陈的专属英语学习记忆（薄弱点/词汇/目标） */
+/** 从本轮对话中提炼小陈的专属英语学习记忆（带已有记忆比对：支持 skip / update 冲突合并 / insert） */
 export async function extractAndSaveMemory(
   sql: NeonSql,
   userText: string,
@@ -259,6 +264,19 @@ export async function extractAndSaveMemory(
   const timer = setTimeout(() => controller.abort(), 8000)
 
   try {
+    await ensureEnglishSchema(sql)
+    // 先读取已有记忆，防止重复写入或写出互相矛盾的记忆
+    const existing = (await sql`
+      SELECT id, category, content
+      FROM xiaochen_english_memories
+      ORDER BY (CASE WHEN category = '核心档案' THEN 0 ELSE 1 END), id DESC
+      LIMIT 20
+    `) as Array<{ id: number; category: string; content: string }>
+
+    const existingList = existing
+      .map((m) => `[id=${m.id}] (${m.category}) ${m.content}`)
+      .join('\n')
+
     const res = await fetch(`${baseUrl}/chat/completions`, {
       method: 'POST',
       headers: {
@@ -272,9 +290,16 @@ export async function extractAndSaveMemory(
         messages: [
           {
             role: 'system',
-            content: `你是英语学习记忆提炼器。判断这轮对话里有没有值得长期记住的「小陈的英语薄弱点、易错语法、重点生词或学习目标」。
-如果没有值得长期记的（比如纯打招呼），返回 {"save": false}。
-如果有，返回 JSON：{"save": true, "category": "薄弱语法|重点词汇|口语表达|学习目标", "content": "不超过40字的简洁事实"}。`
+            content: `你是英语学习记忆管理员，负责维护小陈的专属记忆表（防止重复和自相矛盾）。
+硬规则：
+1. 标记为「核心档案」的记忆是永久权威规则（如河南专升本纯笔试、不考听力和口语），绝不能覆盖或写出与之矛盾的记忆。
+2. 先对照下方【已有记忆】：
+   - 如果这轮对话没有新事实，或已有记忆已经涵盖，返回 {"action": "skip"}；
+   - 如果是对某条非核心档案旧记忆的补充/修正，返回 {"action": "update", "targetId": 旧条目的数字id, "category": "薄弱语法|重点词汇|做题方法|学习进展", "content": "合并后的不超过45字事实"}；
+   - 如果是全新且值得长期记住的薄弱点/高频错词，返回 {"action": "insert", "category": "薄弱语法|重点词汇|做题方法|学习进展", "content": "不超过45字的简洁事实"}。
+
+=== 已有记忆 ===
+${existingList}`
           },
           {
             role: 'user',
@@ -290,12 +315,33 @@ export async function extractAndSaveMemory(
     }
     const raw = (data.choices?.[0]?.message?.content ?? '').trim()
     if (!raw) return
-    const parsed = JSON.parse(raw) as { save?: boolean; category?: string; content?: string }
-    if (parsed.save && parsed.content && parsed.content.trim().length >= 4) {
-      await ensureEnglishSchema(sql)
+    const parsed = JSON.parse(raw) as {
+      action?: 'skip' | 'update' | 'insert'
+      targetId?: number
+      category?: string
+      content?: string
+    }
+    const content = (parsed.content ?? '').trim().slice(0, 120)
+    const category = (parsed.category ?? '学习记录').slice(0, 20)
+    if (!content || content.length < 4 || parsed.action === 'skip') return
+
+    if (parsed.action === 'update' && typeof parsed.targetId === 'number') {
+      const target = existing.find((m) => m.id === parsed.targetId)
+      // 严禁覆写核心档案
+      if (target && target.category !== '核心档案') {
+        await sql`
+          UPDATE xiaochen_english_memories
+          SET category = ${category}, content = ${content}, updated_at = NOW()
+          WHERE id = ${parsed.targetId}
+        `
+        return
+      }
+    }
+
+    if (parsed.action === 'insert') {
       await sql`
         INSERT INTO xiaochen_english_memories (category, content, updated_at)
-        VALUES (${(parsed.category ?? '学习记录').slice(0, 20)}, ${parsed.content.trim().slice(0, 120)}, NOW())
+        VALUES (${category}, ${content}, NOW())
       `
     }
   } catch {
