@@ -124,14 +124,10 @@ export const POST: APIRoute = async ({ request, url }) => {
 
   await ensureEnglishSchema(sql)
 
-  // 并行：写入本条用户消息 + 读取最近对话 + 读取小陈专属记忆 + TinyFish 联网搜索/抓链接
+  // 并行：读取最近对话 + 读取小陈专属记忆 + TinyFish 联网搜索/抓链接（成对成功后才落库，绝不留下无回复孤立记录）
   const pastedUrls = extractUrls(userMessage)
   const hasTinyFish = Boolean(getTinyFishKey())
-  const [, recentMsgs, memories, fetchedPages, webHits] = await Promise.all([
-    sql`
-      INSERT INTO xiaochen_english_messages (role, content, study_date)
-      VALUES ('user', ${storedUserText}, ${today})
-    `,
+  const [recentMsgs, memories, fetchedPages, webHits] = await Promise.all([
     sql`
       SELECT id, role, content, study_date, created_at
       FROM xiaochen_english_messages
@@ -191,7 +187,6 @@ ${memContext}${webContext ? `\n\n${webContext}` : ''}`
 
   const historyMsgs = recentMsgs
     .reverse()
-    .slice(0, -1)
     // 看图提问时只带最近 4 条历史，减少多余上下文，大幅缩短首字延迟
     .slice(imageDataUrl ? -4 : -10)
     .map((m) => ({ role: m.role, content: m.content.slice(0, 700) }))
@@ -235,15 +230,15 @@ ${memContext}${webContext ? `\n\n${webContext}` : ''}`
       })
 
       if (!streamRes.ok || !fullAnswer) {
-        send('delta', {
-          text: `刚才连模型遇到一点小问题（${streamRes.error || '网络超时'}），请再试一次。`
-        })
+        const errMsg = `刚才连模型遇到一点小问题（${streamRes.error || '网络超时'}），请点击重试。`
+        send('error', { text: errMsg })
+        send('done', { ok: false, error: streamRes.error || '网络超时' })
       } else {
-        // 只有模型真正成功回复时才持久化进历史库，避免失败提示污染上下文
+        // 只有模型真正成功回复时才将本轮问答成对持久化进历史库，彻底消除无回复孤立记录
         try {
           await sql`
             INSERT INTO xiaochen_english_messages (role, content, study_date)
-            VALUES ('assistant', ${fullAnswer}, ${today})
+            VALUES ('user', ${storedUserText}, ${today}), ('assistant', ${fullAnswer}, ${today})
           `
           await extractAndSaveMemory(sql, userMessage, fullAnswer)
           if (wantImmediateDigest) {
@@ -255,9 +250,9 @@ ${memContext}${webContext ? `\n\n${webContext}` : ''}`
         } catch {
           // non-fatal
         }
+        send('done', { ok: true })
       }
 
-      send('done', { ok: true })
       controller.close()
     }
   })

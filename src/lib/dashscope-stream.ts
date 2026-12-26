@@ -181,16 +181,62 @@ function singleHttpsAttempt(params: {
   })
 }
 
-/** 稳态流式调用阿里云百炼：强制 IPv4 + 4.5s 快速建连熔断 + 瞬态重试 + 主备模型降级 */
+export interface FallbackProvider {
+  name: string
+  baseUrl: string
+  apiKey: string
+  models: string[]
+}
+
+/** 自动检测环境变量中的海外直连备用通道（绕开晚高峰国内国际出口丢包） */
+function getConfiguredFallbacks(): FallbackProvider[] {
+  const list: FallbackProvider[] = []
+
+  const customBase = (process.env.FALLBACK_LLM_BASE_URL ?? '').trim().replace(/\/+$/, '')
+  const customKey = (process.env.FALLBACK_LLM_API_KEY ?? '').trim()
+  const customModel = (process.env.FALLBACK_LLM_MODEL ?? '').trim()
+  if (customBase && customKey && customModel) {
+    list.push({
+      name: '海外备用通道',
+      baseUrl: customBase,
+      apiKey: customKey,
+      models: [customModel]
+    })
+  }
+
+  const geminiKey = (process.env.GEMINI_API_KEY ?? '').trim()
+  if (geminiKey) {
+    const geminiModels = [
+      (process.env.GEMINI_MODEL ?? 'gemini-2.5-flash').trim(),
+      'gemini-2.0-flash'
+    ].filter((v, i, arr) => Boolean(v) && arr.indexOf(v) === i)
+    list.push({
+      name: 'Gemini 海外直连通道',
+      baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
+      apiKey: geminiKey,
+      models: geminiModels
+    })
+  }
+
+  return list
+}
+
+/** 稳态流式调用：百炼主通道（IPv4 + 快速建连熔断）+ 自动切换海外直连备用通道 */
 export async function streamDashScopeReliable(opts: StreamChatOptions): Promise<StreamChatResult> {
-  const endpointUrl = `${opts.baseUrl.replace(/\/+$/, '')}/chat/completions`
+  const fallbacks = getConfiguredFallbacks()
+  const hasFallback = fallbacks.length > 0
   const timeoutMs = opts.timeoutMs ?? 25000
-  const connectTimeoutMs = opts.connectTimeoutMs ?? 4500
-  const deadline = Date.now() + Math.max(timeoutMs, 22000)
+  // 配有海外兜底通道时，主通道单次建连 3.2s 快速熔断，最多只试 1 次就立刻切海外，避免晚高峰空等 20s
+  const primaryConnectMs = hasFallback ? 3200 : (opts.connectTimeoutMs ?? 4500)
+  const primaryModels = hasFallback ? opts.models.slice(0, 1) : opts.models
+  const primaryAttempts = hasFallback ? 1 : 2
+  const deadline = Date.now() + Math.max(timeoutMs, 24000)
   let lastError = 'no model candidates'
 
-  for (let mIdx = 0; mIdx < opts.models.length; mIdx++) {
-    const model = opts.models[mIdx]
+  const primaryEndpoint = `${opts.baseUrl.replace(/\/+$/, '')}/chat/completions`
+
+  for (let mIdx = 0; mIdx < primaryModels.length; mIdx++) {
+    const model = primaryModels[mIdx]
     const payload: Record<string, unknown> = {
       model,
       temperature: opts.temperature ?? 0.35,
@@ -205,20 +251,18 @@ export async function streamDashScopeReliable(opts: StreamChatOptions): Promise<
       payload.search_options = { search_strategy: 'turbo' }
     }
 
-    for (let attempt = 0; attempt < 2; attempt++) {
+    for (let attempt = 0; attempt < primaryAttempts; attempt++) {
       const remaining = deadline - Date.now()
-      if (remaining < 3000) {
-        return { ok: false, error: lastError }
-      }
+      if (remaining < 3000) break
       if (attempt > 0 || mIdx > 0) {
         opts.onStatus?.('跨境线路波动，正在自动切换线路重试...')
       }
       const res = await singleHttpsAttempt({
-        endpointUrl,
+        endpointUrl: primaryEndpoint,
         apiKey: opts.apiKey,
         payload,
         timeoutMs: Math.min(timeoutMs, remaining),
-        connectTimeoutMs: Math.min(connectTimeoutMs, Math.max(2500, remaining - 1000)),
+        connectTimeoutMs: Math.min(primaryConnectMs, Math.max(2500, remaining - 1000)),
         onDelta: opts.onDelta
       })
       if (res.ok) {
@@ -226,7 +270,37 @@ export async function streamDashScopeReliable(opts: StreamChatOptions): Promise<
       }
       lastError = `${model}: ${res.error ?? 'unknown error'}`
       if (!res.retryable) break
-      await new Promise((r) => setTimeout(r, 250))
+      await new Promise((r) => setTimeout(r, 200))
+    }
+  }
+
+  // 主通道失败后，立刻无缝切到海外直连备用通道（如 Gemini / OpenRouter / 百炼国际版）
+  for (const fb of fallbacks) {
+    const fbEndpoint = `${fb.baseUrl}/chat/completions`
+    for (const model of fb.models) {
+      const remaining = deadline - Date.now()
+      if (remaining < 3000) {
+        return { ok: false, error: lastError }
+      }
+      opts.onStatus?.(`跨境线路拥堵，已自动切换 ${fb.name}...`)
+      const res = await singleHttpsAttempt({
+        endpointUrl: fbEndpoint,
+        apiKey: fb.apiKey,
+        payload: {
+          model,
+          temperature: opts.temperature ?? 0.35,
+          stream: true,
+          messages: opts.messages
+        },
+        timeoutMs: Math.min(timeoutMs, remaining),
+        connectTimeoutMs: Math.min(5000, Math.max(2500, remaining - 1000)),
+        onDelta: opts.onDelta
+      })
+      if (res.ok) {
+        return { ok: true, model }
+      }
+      lastError = `${model}: ${res.error ?? 'unknown error'}`
+      if (!res.retryable) break
     }
   }
 

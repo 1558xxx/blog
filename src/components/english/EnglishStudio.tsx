@@ -7,6 +7,8 @@ interface ChatMsg {
   content: string
   study_date: string
   imagePreview?: string
+  failed?: boolean
+  retryPayload?: { text: string; image: string | null }
 }
 
 interface MemoryItem {
@@ -205,6 +207,7 @@ export default function EnglishStudio() {
       const decoder = new TextDecoder()
       let buffer = ''
       let acc = ''
+      let streamOk = true
 
       while (true) {
         const { value, done } = await reader.read()
@@ -222,7 +225,11 @@ export default function EnglishStudio() {
           }
           if (!dataStr) continue
           try {
-            const payload = JSON.parse(dataStr) as { text?: string; digest?: DigestItem }
+            const payload = JSON.parse(dataStr) as {
+              text?: string
+              ok?: boolean
+              digest?: DigestItem
+            }
             if (evType === 'status' && payload.text) {
               setStatusText(payload.text)
             } else if (evType === 'delta' && payload.text) {
@@ -230,10 +237,26 @@ export default function EnglishStudio() {
               setMessages((prev) =>
                 prev.map((m) => (m.id === botTempId ? { ...m, content: acc } : m))
               )
+            } else if (evType === 'error' && payload.text) {
+              streamOk = false
+              setMessages((prev) =>
+                prev.map((m) =>
+                  m.id === botTempId
+                    ? {
+                        ...m,
+                        content: payload.text!,
+                        failed: true,
+                        retryPayload: { text, image: imgToSend ?? null }
+                      }
+                    : m
+                )
+              )
+            } else if (evType === 'done' && payload.ok === false) {
+              streamOk = false
             } else if (evType === 'digest' && payload.digest) {
               const d = payload.digest
               setDigests((prev) => [d, ...prev.filter((x) => x.study_date !== d.study_date)])
-              setNotice(`已自动生成 ${d.study_date} 的学习方法总结博客，可在下方点击查看！`)
+              setNotice(`已自动生成 ${d.study_date} 的学习方法总结博客，可在下方点击查看。`)
             }
           } catch {
             // ignore
@@ -241,8 +264,10 @@ export default function EnglishStudio() {
         }
       }
 
-      // 刷新最新记忆条数
-      void loadAll()
+      // 只有本轮真正成功时才刷新数据库记录，避免把失败提示气泡冲掉
+      if (streamOk && acc) {
+        void loadAll()
+      }
     } catch {
       setNotice('网络异常，请稍后再试。')
     } finally {
@@ -374,7 +399,25 @@ export default function EnglishStudio() {
                       isUser ? (
                         <p className='m-0 whitespace-pre-wrap leading-relaxed'>{m.content}</p>
                       ) : (
-                        <MarkdownView content={m.content} cleanChat />
+                        <>
+                          <MarkdownView content={m.content} cleanChat />
+                          {m.failed && m.retryPayload && (
+                            <div className='mt-2'>
+                              <button
+                                type='button'
+                                disabled={sending}
+                                onClick={() => {
+                                  const rp = m.retryPayload!
+                                  setMessages((prev) => prev.filter((x) => x.id !== m.id && x.id !== m.id - 1))
+                                  void sendMessage(rp.text, rp.image)
+                                }}
+                                className='cursor-pointer rounded-lg border border-primary/40 bg-primary/10 px-2.5 py-1 text-xs font-medium text-primary hover:bg-primary/20 disabled:opacity-50'
+                              >
+                                重新发送
+                              </button>
+                            </div>
+                          )}
+                        </>
                       )
                     ) : (
                       <span className='text-xs text-muted-foreground'>{statusText}</span>
