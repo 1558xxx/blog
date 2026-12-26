@@ -118,9 +118,20 @@ const typographyConfig = {
       'font-weight': '500',
       color: fg
     },
+    'code::before, code::after': {
+      content: 'none !important'
+    },
     'code:not(pre code)': {
       'white-space': 'pre-wrap!important',
-      'word-break': 'break-all!important'
+      'word-break': 'break-word!important',
+      'font-size': '0.86em',
+      'font-weight': '500',
+      padding: '0.15em 0.42em',
+      'margin-inline': '0.12em',
+      'border-radius': '0.375rem',
+      'background-color': 'hsl(var(--muted) / 0.85)',
+      border: '1px solid hsl(var(--border) / 0.75)',
+      color: 'hsl(var(--primary) / 1)'
     }
   }
 }
