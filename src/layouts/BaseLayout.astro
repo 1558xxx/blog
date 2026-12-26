@@ -80,7 +80,7 @@ const jojoDockSvg = jojoLinks
       {chrome && <Footer />}
     </div>
     <DevModeHost client:only='react' />
-    <ChristmasTreeExperience client:only='react' />
+    {!Astro.url.pathname.startsWith('/english') && <ChristmasTreeExperience client:only='react' />}
     {import.meta.env.DEV && <DevCommentsHost client:only='react' />}
     {
       jojoLinks && (

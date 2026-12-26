@@ -96,10 +96,15 @@ export const POST: APIRoute = async ({ request }) => {
   }
 
   const baseUrl = (process.env.DASHSCOPE_BASE_URL ?? DEFAULT_DASHSCOPE_BASE).replace(/\/+$/, '')
-  // 有图自动走多模态视觉模型，纯文本走高速 qwen-flash
-  const model = imageDataUrl
-    ? (process.env.DASHSCOPE_VISION_MODEL ?? 'qwen-vl-plus').trim()
-    : (process.env.DASHSCOPE_FAST_MODEL ?? 'qwen-flash').trim()
+  // 有图自动走多模态视觉模型（优先 qwen3-vl-plus，失败自动降级兜底），纯文本走高速 qwen-flash
+  const visionCandidates = [
+    (process.env.DASHSCOPE_VISION_MODEL ?? 'qwen3-vl-plus').trim(),
+    'qwen-vl-plus',
+    'qwen-vl-max'
+  ].filter((v, idx, arr) => Boolean(v) && arr.indexOf(v) === idx)
+  const modelCandidates = imageDataUrl
+    ? visionCandidates
+    : [(process.env.DASHSCOPE_FAST_MODEL ?? 'qwen-flash').trim()]
   const today = getBeijingDate(0)
 
   await ensureEnglishSchema(sql)
@@ -164,30 +169,38 @@ ${memContext}`
       }
 
       let fullAnswer = ''
-      const abortCtrl = new AbortController()
-      const timer = setTimeout(() => abortCtrl.abort(), 25000)
+      let lastErr = ''
 
-      try {
-        const res = await fetch(`${baseUrl}/chat/completions`, {
-          method: 'POST',
-          headers: {
-            'content-type': 'application/json',
-            authorization: `Bearer ${apiKey}`
-          },
-          body: JSON.stringify({
-            model,
-            temperature: 0.4,
-            stream: true,
-            messages: [
-              { role: 'system', content: systemPrompt },
-              ...historyMsgs,
-              { role: 'user', content: currentUserPayload }
-            ]
-          }),
-          signal: abortCtrl.signal
-        })
+      for (const candidateModel of modelCandidates) {
+        const abortCtrl = new AbortController()
+        const timer = setTimeout(() => abortCtrl.abort(), imageDataUrl ? 45000 : 25000)
 
-        if (res.ok && res.body) {
+        try {
+          const res = await fetch(`${baseUrl}/chat/completions`, {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              authorization: `Bearer ${apiKey}`
+            },
+            body: JSON.stringify({
+              model: candidateModel,
+              temperature: 0.4,
+              stream: true,
+              messages: [
+                { role: 'system', content: systemPrompt },
+                ...historyMsgs,
+                { role: 'user', content: currentUserPayload }
+              ]
+            }),
+            signal: abortCtrl.signal
+          })
+
+          if (!res.ok || !res.body) {
+            const errTxt = await res.text().catch(() => '')
+            lastErr = `${candidateModel} HTTP ${res.status} ${errTxt.slice(0, 120)}`
+            continue
+          }
+
           const reader = res.body.getReader()
           const decoder = new TextDecoder()
           let buf = ''
@@ -217,15 +230,17 @@ ${memContext}`
               }
             }
           }
+
+          if (fullAnswer) break
+        } catch (e) {
+          lastErr = e instanceof Error ? e.message : String(e)
+        } finally {
+          clearTimeout(timer)
         }
-      } catch {
-        // handled below
-      } finally {
-        clearTimeout(timer)
       }
 
       if (!fullAnswer) {
-        fullAnswer = '刚才网络稍微卡了一下，没能连上模型，请再发一次试试。'
+        fullAnswer = `刚才连模型遇到一点小问题（${lastErr || '超时'}），请再试一次。`
         send('delta', { text: fullAnswer })
       }
 
