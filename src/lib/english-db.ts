@@ -82,6 +82,14 @@ export async function ensureEnglishSchema(sql: NeonSql): Promise<void> {
   await sql`ALTER TABLE xiaochen_english_memories ADD COLUMN IF NOT EXISTS event_at TEXT`
   await sql`ALTER TABLE xiaochen_english_memories ADD COLUMN IF NOT EXISTS expired_at TIMESTAMPTZ`
   await sql`UPDATE xiaochen_english_memories SET origin = 'user' WHERE category = '核心档案' AND origin <> 'user'`
+  // L0 一致性守门：自动软过期历史残留中与「纯笔试、无听力口语」冲突的旧 model 记忆
+  await sql`
+    UPDATE xiaochen_english_memories
+    SET expired_at = NOW(), updated_at = NOW()
+    WHERE origin <> 'user'
+      AND expired_at IS NULL
+      AND content ~ '(听力|听读|听/读|口语)'
+  `
   await sql`
     CREATE TABLE IF NOT EXISTS xiaochen_english_digests (
       id SERIAL PRIMARY KEY,
