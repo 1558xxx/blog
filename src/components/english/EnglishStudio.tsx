@@ -89,6 +89,56 @@ function rotateDataUrl90(dataUrl: string): Promise<string> {
   })
 }
 
+/** 从结构化 Markdown 讲义中提取分节大纲（标题 + 1 句核心要点），彻底告别把整篇总结拍扁成纯文本 */
+function extractDigestOutline(md: string): Array<{ heading: string; snippet: string }> {
+  const sections: Array<{ heading: string; snippet: string }> = []
+  const lines = md.split('\n')
+  let curHeading = ''
+  let curSnippet = ''
+
+  const pushCurrent = () => {
+    if (!curHeading) return
+    sections.push({
+      heading: curHeading,
+      snippet: curSnippet || '点击进入完整讲义查看详细拆解'
+    })
+  }
+
+  for (const raw of lines) {
+    const line = raw.trim()
+    if (!line) continue
+    if (line.startsWith('## ')) {
+      pushCurrent()
+      curHeading = line.slice(3).trim()
+      curSnippet = ''
+      continue
+    }
+    if (!curHeading || curSnippet) continue
+    // 跳过 Markdown 表格表头和分隔线，取第一条有实际内容的要点
+    if (/^\|[\s:-]+\|/.test(line)) continue
+    if (line.startsWith('|')) {
+      const cells = line
+        .split('|')
+        .map((c) => c.trim())
+        .filter(Boolean)
+      if (cells.length >= 2 && !/^(词句|词汇|表达)$/.test(cells[0])) {
+        curSnippet = `${cells[0]}：${cells[1]}`.slice(0, 48)
+      }
+      continue
+    }
+    const clean = line
+      .replace(/^[-*•\d.]+\s+/, '')
+      .replace(/\*\*(.+?)\*\*/g, '$1')
+      .replace(/[`>]/g, '')
+      .trim()
+    if (clean) {
+      curSnippet = clean.length > 48 ? `${clean.slice(0, 48)}…` : clean
+    }
+  }
+  pushCurrent()
+  return sections.slice(0, 4)
+}
+
 // 已统一交由标准 GFM AST 组件 MarkdownView 渲染，不再手写正则解析 Markdown
 
 export default function EnglishStudio() {
@@ -555,29 +605,49 @@ export default function EnglishStudio() {
           </div>
         ) : (
           <div className='grid grid-cols-1 gap-3 sm:grid-cols-2'>
-            {digests.map((d) => (
-              <a
-                key={d.study_date}
-                href={`/english/${d.study_date}`}
-                className='group flex flex-col justify-between gap-2 rounded-2xl border border-border bg-background p-4 no-underline transition-all hover:border-primary/50 hover:shadow-sm'
-              >
-                <div className='space-y-1.5'>
-                  <div className='flex items-center justify-between text-xs text-muted-foreground'>
-                    <span className='rounded-full bg-primary/10 px-2.5 py-0.5 font-mono font-semibold text-primary'>
-                      {d.study_date}
-                    </span>
-                    <span>{d.msg_count} 条对话</span>
+            {digests.map((d) => {
+              const outline = extractDigestOutline(d.summary_md)
+              return (
+                <a
+                  key={d.study_date}
+                  href={`/english/${d.study_date}`}
+                  className='group flex flex-col justify-between gap-3 rounded-2xl border border-border bg-background p-4 no-underline transition-all hover:border-primary/50 hover:shadow-sm'
+                >
+                  <div className='space-y-2.5'>
+                    <div className='flex items-center justify-between text-xs text-muted-foreground'>
+                      <span className='rounded-full bg-primary/10 px-2.5 py-0.5 font-mono font-semibold text-primary'>
+                        {d.study_date}
+                      </span>
+                      <span>{d.msg_count} 条对话</span>
+                    </div>
+                    <h3 className='m-0 text-sm font-semibold text-foreground group-hover:text-primary'>
+                      {d.title}
+                    </h3>
+                    {outline.length > 0 ? (
+                      <ul className='m-0 list-none space-y-1.5 border-t border-border/60 pt-2.5 pl-0'>
+                        {outline.map((sec, idx) => (
+                          <li key={idx} className='flex items-start gap-2 text-xs leading-relaxed'>
+                            <span className='mt-0.5 shrink-0 rounded bg-muted px-1.5 py-0.5 text-[11px] font-medium text-foreground'>
+                              {sec.heading}
+                            </span>
+                            <span className='min-w-0 truncate text-muted-foreground'>
+                              {sec.snippet}
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <p className='m-0 truncate text-xs text-muted-foreground'>
+                        点击查看当天完整学习方法讲义
+                      </p>
+                    )}
                   </div>
-                  <h3 className='m-0 text-sm font-semibold text-foreground group-hover:text-primary'>
-                    {d.title}
-                  </h3>
-                  <p className='m-0 line-clamp-2 text-xs leading-relaxed text-muted-foreground'>
-                    {d.summary_md.replace(/[#>*`-]/g, ' ').replace(/\s+/g, ' ').trim()}
-                  </p>
-                </div>
-                <div className='text-xs font-medium text-primary'>查看当天学习方法 →</div>
-              </a>
-            ))}
+                  <div className='border-t border-border/50 pt-2 text-xs font-medium text-primary'>
+                    查看当天完整讲义 →
+                  </div>
+                </a>
+              )
+            })}
           </div>
         )}
       </section>
