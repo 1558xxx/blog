@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type ChangeEvent, type FormEvent, type ReactNode } from 'react'
 
 interface ChatMsg {
   id: number
@@ -129,24 +129,96 @@ function renderInline(text: string) {
   })
 }
 
+function parseTableRow(line: string): string[] {
+  return line
+    .trim()
+    .replace(/^\|/, '')
+    .replace(/\|$/, '')
+    .split('|')
+    .map((c) => c.trim())
+}
+
+function isTableSeparator(line: string): boolean {
+  const cells = parseTableRow(line)
+  return cells.length >= 2 && cells.every((c) => /^:?-{2,}:?$/.test(c))
+}
+
+function isTableLine(line: string): boolean {
+  const t = line.trim()
+  return t.includes('|') && parseTableRow(t).length >= 2
+}
+
 function renderSimpleText(text: string) {
-  const cleanText = stripNoiseSymbols(text)
-  return cleanText.split('\n').map((rawLine, idx) => {
-    const trimmed = rawLine.trim()
-    if (!trimmed) return <div key={idx} className='h-2' />
+  const lines = stripNoiseSymbols(text).split('\n')
+  const nodes: ReactNode[] = []
+  let i = 0
+
+  while (i < lines.length) {
+    const trimmed = lines[i].trim()
+
+    // 识别完整 Markdown 表格并渲染为真正的 HTML <table>
+    if (i + 1 < lines.length && isTableLine(trimmed) && isTableSeparator(lines[i + 1])) {
+      const headers = parseTableRow(trimmed)
+      const bodyRows: string[][] = []
+      let j = i + 2
+      while (j < lines.length && isTableLine(lines[j])) {
+        if (!isTableSeparator(lines[j])) {
+          bodyRows.push(parseTableRow(lines[j]))
+        }
+        j++
+      }
+      nodes.push(
+        <div key={`tbl-${i}`} className='my-2 overflow-x-auto rounded-xl border border-border'>
+          <table className='w-full border-collapse text-left text-xs'>
+            <thead className='bg-muted/60 text-foreground'>
+              <tr>
+                {headers.map((h, hi) => (
+                  <th
+                    key={hi}
+                    className='border-b border-border px-3 py-2 font-semibold whitespace-nowrap'
+                  >
+                    {renderInline(h)}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody className='divide-y divide-border/60 bg-background'>
+              {bodyRows.map((row, ri) => (
+                <tr key={ri} className='hover:bg-muted/20'>
+                  {headers.map((_, ci) => (
+                    <td key={ci} className='px-3 py-2 align-top leading-relaxed text-foreground/90'>
+                      {renderInline(row[ci] ?? '')}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )
+      i = j
+      continue
+    }
+
+    if (!trimmed) {
+      nodes.push(<div key={i} className='h-2' />)
+      i++
+      continue
+    }
 
     // 过滤纯分割线 --- / ***
     if (/^[-*_]{3,}$/.test(trimmed)) {
-      return null
+      i++
+      continue
     }
 
     // 二级 / 三级标题（去掉原始 # 符号，一段一段清晰分块）
     const headingMatch = trimmed.match(/^#{1,4}\s+(.*)$/)
     if (headingMatch) {
       const isMain = trimmed.startsWith('## ') || trimmed.startsWith('# ')
-      return (
+      nodes.push(
         <div
-          key={idx}
+          key={i}
           className={`font-semibold text-foreground ${
             isMain ? 'mt-4 mb-1.5 border-b border-border/60 pb-1 text-[14.5px]' : 'mt-3 mb-1 text-[13.5px]'
           }`}
@@ -154,49 +226,61 @@ function renderSimpleText(text: string) {
           {renderInline(headingMatch[1])}
         </div>
       )
+      i++
+      continue
     }
 
     // 引用块（去掉原始 > 符号，渲染为柔和浅灰段落块）
     const quoteMatch = trimmed.match(/^>\s?(.*)$/)
     if (quoteMatch) {
-      if (!quoteMatch[1].trim()) return null
-      return (
-        <div
-          key={idx}
-          className='my-1.5 rounded-lg bg-muted/45 px-3.5 py-2 text-[13px] leading-relaxed text-foreground/90'
-        >
-          {renderInline(quoteMatch[1])}
-        </div>
-      )
+      if (quoteMatch[1].trim()) {
+        nodes.push(
+          <div
+            key={i}
+            className='my-1.5 rounded-lg bg-muted/45 px-3.5 py-2 text-[13px] leading-relaxed text-foreground/90'
+          >
+            {renderInline(quoteMatch[1])}
+          </div>
+        )
+      }
+      i++
+      continue
     }
 
     // 有序步骤（1. 2. 3.）渲染为清爽段落，不带杂乱符号
     const numMatch = trimmed.match(/^(\d+)\.\s+(.*)$/)
     if (numMatch) {
-      return (
-        <p key={idx} className='m-0 py-0.5 leading-7'>
+      nodes.push(
+        <p key={i} className='m-0 py-0.5 leading-7'>
           <span className='mr-1.5 font-semibold text-primary'>第 {numMatch[1]} 步：</span>
           {renderInline(numMatch[2])}
         </p>
       )
+      i++
+      continue
     }
 
     // 无序列表（去掉小圆点，直接作为清爽的独立段落）
     const bulletMatch = trimmed.match(/^[-*•·]\s+(.*)$/)
     if (bulletMatch) {
-      return (
-        <p key={idx} className='m-0 py-0.5 leading-7'>
+      nodes.push(
+        <p key={i} className='m-0 py-0.5 leading-7'>
           {renderInline(bulletMatch[1])}
         </p>
       )
+      i++
+      continue
     }
 
-    return (
-      <p key={idx} className='m-0 py-0.5 leading-7'>
+    nodes.push(
+      <p key={i} className='m-0 py-0.5 leading-7'>
         {renderInline(trimmed)}
       </p>
     )
-  })
+    i++
+  }
+
+  return nodes
 }
 
 export default function EnglishStudio() {
