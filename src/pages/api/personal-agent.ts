@@ -1,6 +1,14 @@
 import type { APIRoute } from 'astro'
 import { getCollection } from 'astro:content'
 import { neon } from '@neondatabase/serverless'
+import {
+  extractUrls,
+  formatWebContext,
+  getTinyFishKey,
+  shouldTriggerWebSearch,
+  tinyfishFetch,
+  tinyfishSearch
+} from '@/lib/tinyfish'
 
 export const prerender = false
 
@@ -51,12 +59,23 @@ export const POST: APIRoute = async ({ request }) => {
 
     const sql = neonUrl ? neon(neonUrl) : null
 
-    // 第 1 批并发：博客检索 + Embedding 向量计算 + 不依赖向量的 Neon 表（状态槽 & 近期摘要）同时发出
-    const [blogHits, queryEmbedding, baseNeon] = await Promise.all([
+    // 第 1 批并发：博客检索 + Embedding + 不依赖向量的 Neon 表 + TinyFish 联网搜索/抓网页
+    const pastedUrls = extractUrls(query)
+    const hasTinyFish = Boolean(getTinyFishKey())
+    const [blogHits, queryEmbedding, baseNeon, fetchedPages, webHits] = await Promise.all([
       searchBlogContent(query, lang, 5),
       dashscopeKey ? fetchEmbedding1024(dashscopeBase, dashscopeKey, embedModel, query) : Promise.resolve(null),
-      sql ? queryNonVectorNeon(sql) : Promise.resolve({ memories: [] as MemoryHit[], connected: false })
+      sql ? queryNonVectorNeon(sql) : Promise.resolve({ memories: [] as MemoryHit[], connected: false }),
+      hasTinyFish && pastedUrls.length > 0
+        ? Promise.all(pastedUrls.map((u) => tinyfishFetch(u, 4000))).then((arr) =>
+            arr.filter((x): x is NonNullable<typeof x> => Boolean(x))
+          )
+        : Promise.resolve([]),
+      hasTinyFish && pastedUrls.length === 0 && shouldTriggerWebSearch(query)
+        ? tinyfishSearch(query, 4)
+        : Promise.resolve([])
     ])
+    const webContext = formatWebContext(webHits, fetchedPages)
 
     // 第 2 批并发：拿到向量后，并发查询依赖向量的两张 Neon 表（叙事流 & 语义记忆）
     const vecNeon = sql
@@ -94,7 +113,8 @@ export const POST: APIRoute = async ({ request }) => {
                 lang,
                 history,
                 blogHits,
-                memories
+                memories,
+                webContext
               },
               (chunk) => send('delta', { text: chunk })
             )
@@ -136,7 +156,8 @@ export const POST: APIRoute = async ({ request }) => {
         lang,
         history,
         blogHits,
-        memories
+        memories,
+        webContext
       })
       if (llmRes) {
         answer = llmRes.text
@@ -348,6 +369,7 @@ function buildChatMessages(params: {
   history: Array<{ role: 'user' | 'assistant'; content: string }>
   blogHits: BlogHit[]
   memories: MemoryHit[]
+  webContext?: string
 }) {
   const blogContext = params.blogHits.length
     ? params.blogHits
@@ -388,7 +410,7 @@ ${memContext}`
 ${blogContext}
 
 === 检索到的 Personal Agent 记忆（Neon Track A） ===
-${memContext}`
+${memContext}${params.webContext ? `\n\n${params.webContext}` : ''}`
 
   return [
     { role: 'system', content: systemPrompt },
@@ -407,6 +429,7 @@ async function streamDashScopeChat(
     history: Array<{ role: 'user' | 'assistant'; content: string }>
     blogHits: BlogHit[]
     memories: MemoryHit[]
+    webContext?: string
   },
   onDelta: (chunk: string) => void
 ): Promise<boolean> {
@@ -480,6 +503,7 @@ async function callDashScopeChat(params: {
   history: Array<{ role: 'user' | 'assistant'; content: string }>
   blogHits: BlogHit[]
   memories: MemoryHit[]
+  webContext?: string
 }): Promise<{ text: string; model: string } | null> {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), 20000)

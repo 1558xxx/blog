@@ -1,6 +1,14 @@
 import type { APIRoute } from 'astro'
 import { streamDashScopeReliable } from '@/lib/dashscope-stream'
 import {
+  extractUrls,
+  formatWebContext,
+  getTinyFishKey,
+  shouldTriggerWebSearch,
+  tinyfishFetch,
+  tinyfishSearch
+} from '@/lib/tinyfish'
+import {
   autoSummarizePastDays,
   DEFAULT_DASHSCOPE_BASE,
   ensureEnglishSchema,
@@ -121,8 +129,10 @@ export const POST: APIRoute = async ({ request, url }) => {
 
   await ensureEnglishSchema(sql)
 
-  // 并行：写入本条用户消息 + 读取最近对话 + 读取小陈专属记忆
-  const [, recentMsgs, memories] = await Promise.all([
+  // 并行：写入本条用户消息 + 读取最近对话 + 读取小陈专属记忆 + TinyFish 联网搜索/抓链接
+  const pastedUrls = extractUrls(userMessage)
+  const hasTinyFish = Boolean(getTinyFishKey())
+  const [, recentMsgs, memories, fetchedPages, webHits] = await Promise.all([
     sql`
       INSERT INTO xiaochen_english_messages (role, content, study_date)
       VALUES ('user', ${storedUserText}, ${today})
@@ -138,8 +148,17 @@ export const POST: APIRoute = async ({ request, url }) => {
       FROM xiaochen_english_memories
       ORDER BY (CASE WHEN category = '核心档案' THEN 0 ELSE 1 END), id DESC
       LIMIT 15
-    ` as Promise<EnglishMemoryRow[]>
+    ` as Promise<EnglishMemoryRow[]>,
+    enableSearch && !imageDataUrl && hasTinyFish && pastedUrls.length > 0
+      ? Promise.all(pastedUrls.map((u) => tinyfishFetch(u, 4000))).then((arr) =>
+          arr.filter((x): x is NonNullable<typeof x> => Boolean(x))
+        )
+      : Promise.resolve([]),
+    enableSearch && !imageDataUrl && hasTinyFish && pastedUrls.length === 0 && shouldTriggerWebSearch(userMessage)
+      ? tinyfishSearch(userMessage, 4)
+      : Promise.resolve([])
   ])
+  const webContext = formatWebContext(webHits, fetchedPages)
 
   const wantImmediateDigest = /(总结|归纳|生成).*(学习方法|今天学的|复盘|笔记|博客)/i.test(userMessage)
 
@@ -177,7 +196,7 @@ export const POST: APIRoute = async ({ request, url }) => {
 3. 不要使用 --- 分割线，不要使用 > 引用符号，不要用 *斜体* 星号。
 
 === 小陈的专属历史记忆 ===
-${memContext}`
+${memContext}${webContext ? `\n\n${webContext}` : ''}`
 
   const historyMsgs = recentMsgs
     .reverse()
