@@ -96,13 +96,16 @@ function stripNoiseSymbols(text: string): string {
 
 function renderInline(text: string) {
   const cleaned = stripNoiseSymbols(text)
-  const tokens = cleaned.split(/(\*\*[^*]+\*\*|\*[^*\n]+\*|`[^`]+`)/g)
+  // 匹配加粗、斜体、行内代码，以及被中英文引号/直角引号包裹的短词（自动去引号转为柔和浅色高亮标签）
+  const tokens = cleaned.split(
+    /(\*\*[^*]+\*\*|\*[^*\n]+\*|`[^`]+`|“[^”\n]{1,32}”|「[^」\n]{1,32}」|"[^"\n]{1,32}")/g
+  )
   return tokens.map((tok, i) => {
     const bold = tok.match(/^\*\*([^*]+)\*\*$/)
     if (bold) {
       return (
         <strong key={i} className='font-semibold text-foreground'>
-          {bold[1]}
+          {bold[1].replace(/[“”「」"]/g, '')}
         </strong>
       )
     }
@@ -110,7 +113,7 @@ function renderInline(text: string) {
     if (italic) {
       return (
         <span key={i} className='font-medium text-foreground'>
-          {italic[1]}
+          {italic[1].replace(/[“”「」"]/g, '')}
         </span>
       )
     }
@@ -119,10 +122,22 @@ function renderInline(text: string) {
       return (
         <code
           key={i}
-          className='mx-0.5 rounded border border-border/70 bg-muted/80 px-1.5 py-0.5 font-mono text-[12px] text-primary'
+          className='mx-0.5 rounded bg-primary/10 px-1.5 py-0.5 font-mono text-[12.5px] font-medium text-primary'
         >
           {code[1]}
         </code>
+      )
+    }
+    const quoted = tok.match(/^(?:“([^”\n]+)”|「([^」\n]+)」|"([^"\n]+)")$/)
+    if (quoted) {
+      const inner = quoted[1] ?? quoted[2] ?? quoted[3] ?? ''
+      return (
+        <span
+          key={i}
+          className='mx-0.5 inline rounded-md bg-primary/10 px-1.5 py-0.5 font-medium text-primary'
+        >
+          {inner}
+        </span>
       )
     }
     return <span key={i}>{tok.replace(/\*/g, '')}</span>
