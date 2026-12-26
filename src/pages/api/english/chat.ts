@@ -193,8 +193,9 @@ export const POST: APIRoute = async ({ request, url }) => {
   }
 
   const baseUrl = (process.env.DASHSCOPE_BASE_URL ?? DEFAULT_DASHSCOPE_BASE).replace(/\/+$/, '')
-  // 有图走多模态视觉模型 qwen3-vl-plus（直接经 node:https 传 80KB 压缩 Base64，避免百炼反向回拉 Vercel 跨境超时）
+  // 有图优先走极速视觉模型 qwen3-vl-flash（关闭慢速思考模式，追平豆包 3-5 秒体验），失败自动回退 qwen3-vl-plus
   const visionCandidates = [
+    (process.env.DASHSCOPE_VISION_FAST_MODEL ?? 'qwen3-vl-flash').trim(),
     (process.env.DASHSCOPE_VISION_MODEL ?? 'qwen3-vl-plus').trim(),
     'qwen-vl-plus'
   ].filter((v, idx, arr) => Boolean(v) && arr.indexOf(v) === idx)
@@ -265,7 +266,9 @@ ${memContext}`
   const historyMsgs = recentMsgs
     .reverse()
     .slice(0, -1)
-    .map((m) => ({ role: m.role, content: m.content.slice(0, 1000) }))
+    // 看图提问时只带最近 4 条历史，减少多余上下文，大幅缩短首字延迟
+    .slice(imageDataUrl ? -4 : -10)
+    .map((m) => ({ role: m.role, content: m.content.slice(0, 700) }))
 
   const currentUserPayload = imageDataUrl
     ? [
@@ -291,8 +294,10 @@ ${memContext}`
           timeoutMs: imageDataUrl ? 45000 : 25000,
           payload: {
             model: candidateModel,
-            temperature: 0.4,
+            temperature: 0.35,
             stream: true,
+            // 显式关闭 Qwen3 混合思考模式，跳过漫长的内部思考直接流式吐字
+            enable_thinking: false,
             messages: [
               { role: 'system', content: systemPrompt },
               ...historyMsgs,
