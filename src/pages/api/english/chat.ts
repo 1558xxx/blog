@@ -16,9 +16,12 @@ import {
 
 export const prerender = false
 
-/** 硬过滤所有 Emoji 表情符号，确保界面 100% 零 Emoji */
-function stripEmojis(text: string): string {
-  return text.replace(/[\p{Extended_Pictographic}\uFE0F\u200D]/gu, '')
+/** 硬过滤所有 Emoji、特殊箭头图标与多余感叹号，保证文本绝对干净平实 */
+function stripNoiseSymbols(text: string): string {
+  return text
+    .replace(/[\p{Extended_Pictographic}\u2600-\u27BF\u2B00-\u2BFF\uFE0F\u200D]/gu, '')
+    .replace(/[→➔➜➡]/g, '，')
+    .replace(/！/g, '。')
 }
 /** 使用 node:https 直连百炼流式接口，彻底绕开 Node undici 在跨洋请求上的 fetch failed / headersTimeout 坑 */
 function streamHttpsChat(params: {
@@ -252,9 +255,9 @@ export const POST: APIRoute = async ({ request, url }) => {
 最后给一句不超过 20 字的极简口诀，帮小陈一眼记住，下次遇到直接套用。
 
 === 严格格式红线 ===
-1. 绝对禁止使用任何 Emoji 表情符号（一个都不许出现）。
-2. 少用感叹号和多余标点，语气沉稳、简洁、有条理，像老师在黑板上列提纲。
-3. 不要输出 --- 分割线，不要堆砌多余符号。
+1. 绝对禁止使用任何 Emoji 表情符号、箭头符号（如 -> 或 →）、小圆点或感叹号。
+2. 请一段一段自然地输出，每段只讲一个意思，段落之间空一行，逻辑层层递进，读起来像清爽的书本讲义。
+3. 不要使用 --- 分割线，不要使用 > 引用符号，不要用 *斜体* 星号。
 
 === 小陈的专属历史记忆 ===
 ${memContext}`
@@ -297,7 +300,7 @@ ${memContext}`
             ]
           },
           onDelta: (chunk) => {
-            const clean = stripEmojis(chunk)
+            const clean = stripNoiseSymbols(chunk)
             if (!clean) return
             fullAnswer += clean
             send('delta', { text: clean })

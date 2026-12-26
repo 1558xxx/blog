@@ -86,13 +86,17 @@ function rotateDataUrl90(dataUrl: string): Promise<string> {
   })
 }
 
-/** 物理清除所有 Emoji，保证聊天界面干净无表情符号 */
-function stripEmojis(text: string): string {
-  return text.replace(/[\p{Extended_Pictographic}\uFE0F\u200D]/gu, '')
+/** 物理清除所有 Emoji、箭头图标与中文感叹号，保证界面绝对干净 */
+function stripNoiseSymbols(text: string): string {
+  return text
+    .replace(/[\p{Extended_Pictographic}\u2600-\u27BF\u2B00-\u2BFF\uFE0F\u200D]/gu, '')
+    .replace(/[→➔➜➡]/g, '，')
+    .replace(/！/g, '。')
 }
 
 function renderInline(text: string) {
-  const tokens = stripEmojis(text).split(/(\*\*[^*]+\*\*|`[^`]+`)/g)
+  const cleaned = stripNoiseSymbols(text)
+  const tokens = cleaned.split(/(\*\*[^*]+\*\*|\*[^*\n]+\*|`[^`]+`)/g)
   return tokens.map((tok, i) => {
     const bold = tok.match(/^\*\*([^*]+)\*\*$/)
     if (bold) {
@@ -100,6 +104,14 @@ function renderInline(text: string) {
         <strong key={i} className='font-semibold text-foreground'>
           {bold[1]}
         </strong>
+      )
+    }
+    const italic = tok.match(/^\*([^*\n]+)\*$/)
+    if (italic) {
+      return (
+        <span key={i} className='font-medium text-foreground'>
+          {italic[1]}
+        </span>
       )
     }
     const code = tok.match(/^`([^`]+)`$/)
@@ -113,78 +125,74 @@ function renderInline(text: string) {
         </code>
       )
     }
-    return <span key={i}>{tok}</span>
+    return <span key={i}>{tok.replace(/\*/g, '')}</span>
   })
 }
 
 function renderSimpleText(text: string) {
-  const cleanText = stripEmojis(text)
+  const cleanText = stripNoiseSymbols(text)
   return cleanText.split('\n').map((rawLine, idx) => {
     const trimmed = rawLine.trim()
-    if (!trimmed) return <div key={idx} className='h-1.5' />
+    if (!trimmed) return <div key={idx} className='h-2' />
 
     // 过滤纯分割线 --- / ***
     if (/^[-*_]{3,}$/.test(trimmed)) {
-      return <hr key={idx} className='my-2 border-border/60' />
+      return null
     }
 
-    // 二级 / 三级标题（去掉原始 # 符号，用清晰层次排版）
+    // 二级 / 三级标题（去掉原始 # 符号，一段一段清晰分块）
     const headingMatch = trimmed.match(/^#{1,4}\s+(.*)$/)
     if (headingMatch) {
       const isMain = trimmed.startsWith('## ') || trimmed.startsWith('# ')
       return (
         <div
           key={idx}
-          className={`flex items-center gap-2 font-semibold text-foreground ${
-            isMain ? 'mt-3 mb-1 text-[14px]' : 'mt-2 mb-0.5 text-[13px]'
+          className={`font-semibold text-foreground ${
+            isMain ? 'mt-4 mb-1.5 border-b border-border/60 pb-1 text-[14.5px]' : 'mt-3 mb-1 text-[13.5px]'
           }`}
         >
-          <span className='h-3.5 w-1 shrink-0 rounded-full bg-primary/80' />
-          <span>{renderInline(headingMatch[1])}</span>
+          {renderInline(headingMatch[1])}
         </div>
       )
     }
 
-    // 引用块（去掉原始 > 符号，渲染为柔和浅灰引用条）
+    // 引用块（去掉原始 > 符号，渲染为柔和浅灰段落块）
     const quoteMatch = trimmed.match(/^>\s?(.*)$/)
     if (quoteMatch) {
       if (!quoteMatch[1].trim()) return null
       return (
         <div
           key={idx}
-          className='my-1 rounded-r-lg border-l-2 border-primary/50 bg-muted/40 px-3 py-1.5 text-[13px] leading-relaxed text-foreground/90'
+          className='my-1.5 rounded-lg bg-muted/45 px-3.5 py-2 text-[13px] leading-relaxed text-foreground/90'
         >
           {renderInline(quoteMatch[1])}
         </div>
       )
     }
 
-    // 有序列表（1. 2. 3.）
+    // 有序步骤（1. 2. 3.）渲染为清爽段落，不带杂乱符号
     const numMatch = trimmed.match(/^(\d+)\.\s+(.*)$/)
     if (numMatch) {
       return (
-        <div key={idx} className='flex items-start gap-2 pl-0.5 leading-relaxed'>
-          <span className='mt-0.5 inline-flex size-4 shrink-0 items-center justify-center rounded-full bg-primary/12 font-mono text-[11px] font-semibold text-primary'>
-            {numMatch[1]}
-          </span>
-          <div className='min-w-0 flex-1'>{renderInline(numMatch[2])}</div>
-        </div>
+        <p key={idx} className='m-0 py-0.5 leading-7'>
+          <span className='mr-1.5 font-semibold text-primary'>第 {numMatch[1]} 步：</span>
+          {renderInline(numMatch[2])}
+        </p>
       )
     }
 
-    // 无序列表（- / * / •）
-    const bulletMatch = trimmed.match(/^[-*•]\s+(.*)$/)
+    // 无序列表（去掉小圆点，直接作为清爽的独立段落）
+    const bulletMatch = trimmed.match(/^[-*•·]\s+(.*)$/)
     if (bulletMatch) {
       return (
-        <div key={idx} className='flex items-start gap-2 pl-1 leading-relaxed'>
-          <span className='mt-2 size-1.5 shrink-0 rounded-full bg-primary/70' />
-          <div className='min-w-0 flex-1'>{renderInline(bulletMatch[1])}</div>
-        </div>
+        <p key={idx} className='m-0 py-0.5 leading-7'>
+          {renderInline(bulletMatch[1])}
+        </p>
       )
     }
 
     return (
-      <p key={idx} className='m-0 leading-relaxed'>
+      <p key={idx} className='m-0 py-0.5 leading-7'>
         {renderInline(trimmed)}
       </p>
     )
