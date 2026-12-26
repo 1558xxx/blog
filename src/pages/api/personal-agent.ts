@@ -1,7 +1,12 @@
 import type { APIRoute } from 'astro'
 import { getCollection } from 'astro:content'
 import { neon } from '@neondatabase/serverless'
-import { streamDashScopeReliable } from '@/lib/dashscope-stream'
+import {
+  isDashScopeCircuitOpen,
+  recordDashScopeFailure,
+  recordDashScopeSuccess,
+  streamDashScopeReliable
+} from '@/lib/dashscope-stream'
 import {
   extractUrls,
   formatWebContext,
@@ -209,8 +214,12 @@ async function fetchEmbedding1024(
   model: string,
   text: string
 ): Promise<number[] | null> {
+  // 共享熔断器已打开时 0ms 直接降级为 Neon 关键词/时间衰减检索，绝不卡死整条 RAG 链路
+  if (isDashScopeCircuitOpen()) return null
+
   const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), 6000)
+  // 严格预算 2.2s：避免跨境抖动时把 Promise.all 拖慢 6 秒
+  const timer = setTimeout(() => controller.abort(), 2200)
   try {
     const res = await fetch(`${baseUrl}/embeddings`, {
       method: 'POST',
@@ -225,11 +234,20 @@ async function fetchEmbedding1024(
       }),
       signal: controller.signal
     })
-    if (!res.ok) return null
+    if (!res.ok) {
+      if (res.status >= 500 || res.status === 429) recordDashScopeFailure()
+      return null
+    }
     const data = (await res.json()) as { data?: Array<{ embedding?: number[] }> }
     const vec = data.data?.[0]?.embedding
-    return Array.isArray(vec) && vec.length === 1024 ? vec : null
+    if (Array.isArray(vec) && vec.length === 1024) {
+      recordDashScopeSuccess()
+      return vec
+    }
+    return null
   } catch {
+    // 建连或超时失败立刻联动打开主通道熔断器，后续对话流式请求直接 0ms 切海外备用通道
+    recordDashScopeFailure()
     return null
   } finally {
     clearTimeout(timer)

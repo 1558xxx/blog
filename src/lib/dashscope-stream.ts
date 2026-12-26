@@ -188,6 +188,44 @@ export interface FallbackProvider {
   models: string[]
 }
 
+/**
+ * 进程级共享熔断器（Circuit Breaker）：
+ * - 当主通道（阿里云百炼国内节点）出现跨境建连超时/网络故障时，立刻进入 OPEN 状态 3 分钟；
+ * - OPEN 期间所有上游调用（Embedding / Personal Agent / 英语助教）0ms 跳过主通道，直接走健康海外通道或快速降级；
+ * - 3 分钟后自动进入 HALF-OPEN 放行 1 次探活，成功则自动恢复 CLOSED。
+ */
+const CIRCUIT_OPEN_MS = 3 * 60 * 1000
+const MODEL_COOLDOWN_MS = 5 * 60 * 1000
+
+let primaryCircuitOpenUntil = 0
+const unhealthyModelUntil = new Map<string, number>()
+
+export function isDashScopeCircuitOpen(): boolean {
+  return Date.now() < primaryCircuitOpenUntil
+}
+
+export function recordDashScopeFailure(): void {
+  primaryCircuitOpenUntil = Date.now() + CIRCUIT_OPEN_MS
+}
+
+export function recordDashScopeSuccess(): void {
+  primaryCircuitOpenUntil = 0
+}
+
+function isModelCoolingDown(key: string): boolean {
+  const until = unhealthyModelUntil.get(key)
+  if (!until) return false
+  if (Date.now() >= until) {
+    unhealthyModelUntil.delete(key)
+    return false
+  }
+  return true
+}
+
+function markModelUnhealthy(key: string): void {
+  unhealthyModelUntil.set(key, Date.now() + MODEL_COOLDOWN_MS)
+}
+
 /** 自动检测环境变量中的海外直连备用通道（绕开晚高峰国内国际出口丢包） */
 function getConfiguredFallbacks(): FallbackProvider[] {
   const list: FallbackProvider[] = []
@@ -206,10 +244,11 @@ function getConfiguredFallbacks(): FallbackProvider[] {
 
   const geminiKey = (process.env.GEMINI_API_KEY ?? '').trim()
   if (geminiKey) {
+    // 优先使用免费层每日 500 次且已实测通过的 gemini-3.1-flash-lite-preview，避免每次先撞死模型浪费 RTT
     const geminiModels = [
-      (process.env.GEMINI_MODEL ?? 'gemini-2.5-flash-lite').trim(),
-      'gemini-2.5-flash',
-      'gemini-3.1-flash-lite-preview'
+      (process.env.GEMINI_MODEL ?? 'gemini-3.1-flash-lite-preview').trim(),
+      'gemini-2.5-flash-lite',
+      'gemini-2.5-flash'
     ].filter((v, i, arr) => Boolean(v) && arr.indexOf(v) === i)
     list.push({
       name: 'Gemini 海外直连通道',
@@ -222,13 +261,13 @@ function getConfiguredFallbacks(): FallbackProvider[] {
   return list
 }
 
-/** 稳态流式调用：百炼主通道（IPv4 + 快速建连熔断）+ 自动切换海外直连备用通道 */
+/** 稳态流式调用：共享熔断器 + 百炼主通道（IPv4 快速建连）+ 自动切换海外直连备用通道 */
 export async function streamDashScopeReliable(opts: StreamChatOptions): Promise<StreamChatResult> {
   const fallbacks = getConfiguredFallbacks()
   const hasFallback = fallbacks.length > 0
   const timeoutMs = opts.timeoutMs ?? 25000
-  // 配有海外兜底通道时，主通道单次建连 3.2s 快速熔断，最多只试 1 次就立刻切海外，避免晚高峰空等 20s
-  const primaryConnectMs = hasFallback ? 3200 : (opts.connectTimeoutMs ?? 4500)
+  // 配有海外兜底通道时，主通道单次建连 2.5s 快速熔断，最多只试 1 次就立刻切海外
+  const primaryConnectMs = hasFallback ? 2500 : (opts.connectTimeoutMs ?? 4500)
   const primaryModels = hasFallback ? opts.models.slice(0, 1) : opts.models
   const primaryAttempts = hasFallback ? 1 : 2
   const deadline = Date.now() + Math.max(timeoutMs, 24000)
@@ -236,54 +275,69 @@ export async function streamDashScopeReliable(opts: StreamChatOptions): Promise<
 
   const primaryEndpoint = `${opts.baseUrl.replace(/\/+$/, '')}/chat/completions`
 
-  for (let mIdx = 0; mIdx < primaryModels.length; mIdx++) {
-    const model = primaryModels[mIdx]
-    const payload: Record<string, unknown> = {
-      model,
-      temperature: opts.temperature ?? 0.35,
-      stream: true,
-      messages: opts.messages
-    }
-    if (/^qwen3/i.test(model)) {
-      payload.enable_thinking = false
-    }
-    if (opts.enableSearch && !/vl/i.test(model)) {
-      payload.enable_search = true
-      payload.search_options = { search_strategy: 'turbo' }
-    }
+  // 若主通道熔断器已打开且存在海外备用通道，0ms 直接跳过主通道，彻底消除每次请求的跨境等待税
+  const skipPrimary = hasFallback && isDashScopeCircuitOpen()
 
-    for (let attempt = 0; attempt < primaryAttempts; attempt++) {
-      const remaining = deadline - Date.now()
-      if (remaining < 3000) break
-      if (attempt > 0 || mIdx > 0) {
-        opts.onStatus?.('跨境线路波动，正在自动切换线路重试...')
+  if (!skipPrimary) {
+    for (let mIdx = 0; mIdx < primaryModels.length; mIdx++) {
+      const model = primaryModels[mIdx]
+      const payload: Record<string, unknown> = {
+        model,
+        temperature: opts.temperature ?? 0.35,
+        stream: true,
+        messages: opts.messages
       }
-      const res = await singleHttpsAttempt({
-        endpointUrl: primaryEndpoint,
-        apiKey: opts.apiKey,
-        payload,
-        timeoutMs: Math.min(timeoutMs, remaining),
-        connectTimeoutMs: Math.min(primaryConnectMs, Math.max(2500, remaining - 1000)),
-        onDelta: opts.onDelta
-      })
-      if (res.ok) {
-        return { ok: true, model }
+      if (/^qwen3/i.test(model)) {
+        payload.enable_thinking = false
       }
-      lastError = `${model}: ${res.error ?? 'unknown error'}`
-      if (!res.retryable) break
-      await new Promise((r) => setTimeout(r, 200))
+      if (opts.enableSearch && !/vl/i.test(model)) {
+        payload.enable_search = true
+        payload.search_options = { search_strategy: 'turbo' }
+      }
+
+      for (let attempt = 0; attempt < primaryAttempts; attempt++) {
+        const remaining = deadline - Date.now()
+        if (remaining < 3000) break
+        if (attempt > 0 || mIdx > 0) {
+          opts.onStatus?.('跨境线路波动，正在自动切换线路重试...')
+        }
+        const res = await singleHttpsAttempt({
+          endpointUrl: primaryEndpoint,
+          apiKey: opts.apiKey,
+          payload,
+          timeoutMs: Math.min(timeoutMs, remaining),
+          connectTimeoutMs: Math.min(primaryConnectMs, Math.max(2000, remaining - 1000)),
+          onDelta: opts.onDelta
+        })
+        if (res.ok) {
+          recordDashScopeSuccess()
+          return { ok: true, model }
+        }
+        lastError = `${model}: ${res.error ?? 'unknown error'}`
+        // 仅在网络/超时/5xx 故障时触发熔断，避免单次业务参数错误误熔断
+        if (!res.status || res.status >= 500 || res.status === 429) {
+          recordDashScopeFailure()
+        }
+        if (!res.retryable) break
+        await new Promise((r) => setTimeout(r, 150))
+      }
     }
   }
 
-  // 主通道失败后，立刻无缝切到海外直连备用通道（如 Gemini / OpenRouter / 百炼国际版）
+  // 主通道熔断或失败后，立刻无缝切到海外直连备用通道（带单模型冷却，跳过已报错模型）
   for (const fb of fallbacks) {
     const fbEndpoint = `${fb.baseUrl}/chat/completions`
-    for (const model of fb.models) {
+    const candidates = fb.models.filter((m) => !isModelCoolingDown(`${fb.baseUrl}:${m}`))
+    const modelsToTry = candidates.length > 0 ? candidates : fb.models
+
+    for (const model of modelsToTry) {
       const remaining = deadline - Date.now()
       if (remaining < 3000) {
         return { ok: false, error: lastError }
       }
-      opts.onStatus?.(`跨境线路拥堵，已自动切换 ${fb.name}...`)
+      if (!skipPrimary) {
+        opts.onStatus?.(`跨境线路拥堵，已自动切换 ${fb.name}...`)
+      }
       const res = await singleHttpsAttempt({
         endpointUrl: fbEndpoint,
         apiKey: fb.apiKey,
@@ -301,7 +355,10 @@ export async function streamDashScopeReliable(opts: StreamChatOptions): Promise<
         return { ok: true, model }
       }
       lastError = `${model}: ${res.error ?? 'unknown error'}`
-      // 401/403 密钥无效才终止当前通道，404/429 等单模型问题继续尝试列表中的下一个模型
+      if (res.status === 404 || res.status === 429 || res.status === 400) {
+        markModelUnhealthy(`${fb.baseUrl}:${model}`)
+      }
+      // 401/403 密钥无效才终止当前通道，其他单模型问题继续尝试下一个模型
       if (res.status === 401 || res.status === 403) break
     }
   }
