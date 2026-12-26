@@ -15,7 +15,7 @@ import SkillLayout from '@/components/home/SkillLayout.astro'
 import JojoHero from '@/components/jojo/JojoHero'
 import JojoIntro from '@/components/jojo/JojoIntro.astro'
 import JoJo from '@/components/mascot/JoJo'
-import Terminal from '@/components/terminal/Terminal.astro'
+import PersonalAgentSearch from '@/components/home/PersonalAgentSearch'
 import config from '@/site-config'
 
 export const prerender = true
@@ -119,7 +119,7 @@ const latestNotes = allNotes
       class='animate relative z-0 flex w-full min-w-0 max-w-full flex-col gap-y-10 md:w-4/5 lg:w-5/6'
     >
       <div class='-mt-2' data-jojo-piece='card'>
-        <Terminal />
+        <PersonalAgentSearch client:load lang='en' />
       </div>
 
       <Section title='About' data-jojo-piece='about'>
