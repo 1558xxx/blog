@@ -2,11 +2,11 @@ import type { APIRoute } from 'astro'
 import { getCollection } from 'astro:content'
 import { neon } from '@neondatabase/serverless'
 import {
-  isDashScopeCircuitOpen,
-  recordDashScopeFailure,
-  recordDashScopeSuccess,
-  streamDashScopeReliable
-} from '@/lib/dashscope-stream'
+  callGeminiOnce,
+  getGeminiKey,
+  getGeminiModels,
+  streamGeminiReliable
+} from '@/lib/gemini-stream'
 import {
   extractUrls,
   formatWebContext,
@@ -36,8 +36,6 @@ interface MemoryHit {
   tags?: string[]
 }
 
-const DEFAULT_DASHSCOPE_BASE = 'https://dashscope.aliyuncs.com/compatible-mode/v1'
-
 export const POST: APIRoute = async ({ request }) => {
   try {
     const body = (await request.json().catch(() => ({}))) as {
@@ -57,21 +55,18 @@ export const POST: APIRoute = async ({ request }) => {
     }
 
     const neonUrl = (process.env.NEON_DATABASE_URL ?? '').trim()
-    const dashscopeKey = (process.env.DASHSCOPE_API_KEY ?? '').trim()
-    const dashscopeBase = (process.env.DASHSCOPE_BASE_URL ?? DEFAULT_DASHSCOPE_BASE).replace(/\/+$/, '')
-    // 优先使用高速低延迟的 qwen-flash 做站内 RAG 总结
-    const chatModel = (process.env.DASHSCOPE_FAST_MODEL ?? 'qwen-flash').trim()
-    const embedModel = (process.env.DASHSCOPE_EMBEDDING_MODEL ?? 'text-embedding-v3').trim()
+    const geminiKey = getGeminiKey()
+    const primaryModel = getGeminiModels()[0] ?? 'gemini-3.1-flash-lite-preview'
 
     const sql = neonUrl ? neon(neonUrl) : null
 
-    // 第 1 批并发：博客检索 + Embedding + 不依赖向量的 Neon 表 + TinyFish 联网搜索/抓网页
+    // 全并发检索：博客 + Neon 记忆 + TinyFish 联网搜索/抓网页（完全去除百炼跨境 Embedding 等待）
     const pastedUrls = extractUrls(query)
     const hasTinyFish = Boolean(getTinyFishKey())
-    const [blogHits, queryEmbedding, baseNeon, fetchedPages, webHits] = await Promise.all([
+    const [blogHits, baseNeon, vecNeon, fetchedPages, webHits] = await Promise.all([
       searchBlogContent(query, lang, 5),
-      dashscopeKey ? fetchEmbedding1024(dashscopeBase, dashscopeKey, embedModel, query) : Promise.resolve(null),
       sql ? queryNonVectorNeon(sql) : Promise.resolve({ memories: [] as MemoryHit[], connected: false }),
+      sql ? queryVectorNeon(sql, query, null) : Promise.resolve({ memories: [] as MemoryHit[], connected: false }),
       hasTinyFish && pastedUrls.length > 0
         ? Promise.all(pastedUrls.map((u) => tinyfishFetch(u, 4000))).then((arr) =>
             arr.filter((x): x is NonNullable<typeof x> => Boolean(x))
@@ -83,16 +78,11 @@ export const POST: APIRoute = async ({ request }) => {
     ])
     const webContext = formatWebContext(webHits, fetchedPages)
 
-    // 第 2 批并发：拿到向量后，并发查询依赖向量的两张 Neon 表（叙事流 & 语义记忆）
-    const vecNeon = sql
-      ? await queryVectorNeon(sql, query, queryEmbedding)
-      : { memories: [] as MemoryHit[], connected: false }
-
     const memories: MemoryHit[] = [...baseNeon.memories, ...vecNeon.memories]
     const neonConnected = baseNeon.connected || vecNeon.connected
     const publicBlogSources = blogHits.map(({ score: _s, ...rest }) => rest)
 
-    // 流式模式（SSE）：先立刻推送来源元数据，再逐字流式转发百炼生成结果
+    // 流式模式（SSE）：先立刻推送来源元数据，再逐字流式转发 Gemini 生成结果
     if (wantStream) {
       const encoder = new TextEncoder()
       const sse = new ReadableStream({
@@ -103,33 +93,35 @@ export const POST: APIRoute = async ({ request }) => {
 
           send('meta', {
             query,
-            model: dashscopeKey ? chatModel : null,
+            model: geminiKey ? primaryModel : null,
             sources: { blog: publicBlogSources, memories },
-            connected: { neon: neonConnected, dashscope: Boolean(dashscopeKey) }
+            connected: { neon: neonConnected, llm: Boolean(geminiKey) }
           })
 
           let streamedAny = false
-          if (dashscopeKey) {
-            streamedAny = await streamDashScopeChat(
-              {
-                baseUrl: dashscopeBase,
-                apiKey: dashscopeKey,
-                model: chatModel,
+          if (geminiKey) {
+            const res = await streamGeminiReliable({
+              apiKey: geminiKey,
+              messages: buildChatMessages({
                 query,
                 lang,
                 history,
                 blogHits,
                 memories,
                 webContext
-              },
-              (chunk) => send('delta', { text: chunk })
-            )
+              }),
+              temperature: 0.3,
+              timeoutMs: 22000,
+              connectTimeoutMs: 5000,
+              onDelta: (chunk) => send('delta', { text: chunk })
+            })
+            streamedAny = res.ok
           }
 
           if (!streamedAny) {
             const fallback = buildFallbackAnswer(query, lang, blogHits, memories, {
               hasNeon: Boolean(neonUrl),
-              hasDashScope: Boolean(dashscopeKey)
+              hasLlm: Boolean(geminiKey)
             })
             send('delta', { text: fallback })
           }
@@ -151,31 +143,33 @@ export const POST: APIRoute = async ({ request }) => {
     // 非流式模式（兼容普通 JSON API 调用）
     let answer = ''
     let usedModel: string | null = null
-    let dashscopeConnected = false
+    let llmConnected = false
 
-    if (dashscopeKey) {
-      const llmRes = await callDashScopeChat({
-        baseUrl: dashscopeBase,
-        apiKey: dashscopeKey,
-        model: chatModel,
-        query,
-        lang,
-        history,
-        blogHits,
-        memories,
-        webContext
+    if (geminiKey) {
+      const llmRes = await callGeminiOnce({
+        apiKey: geminiKey,
+        messages: buildChatMessages({
+          query,
+          lang,
+          history,
+          blogHits,
+          memories,
+          webContext
+        }),
+        temperature: 0.3,
+        timeoutMs: 20000
       })
       if (llmRes) {
         answer = llmRes.text
         usedModel = llmRes.model
-        dashscopeConnected = true
+        llmConnected = true
       }
     }
 
     if (!answer) {
       answer = buildFallbackAnswer(query, lang, blogHits, memories, {
         hasNeon: Boolean(neonUrl),
-        hasDashScope: Boolean(dashscopeKey)
+        hasLlm: Boolean(geminiKey)
       })
     }
 
@@ -189,7 +183,7 @@ export const POST: APIRoute = async ({ request }) => {
       },
       connected: {
         neon: neonConnected,
-        dashscope: dashscopeConnected
+        llm: llmConnected
       }
     })
   } catch (err) {
@@ -206,52 +200,6 @@ function json(payload: unknown, status = 200) {
       'content-type': 'application/json; charset=utf-8'
     }
   })
-}
-
-async function fetchEmbedding1024(
-  baseUrl: string,
-  apiKey: string,
-  model: string,
-  text: string
-): Promise<number[] | null> {
-  // 共享熔断器已打开时 0ms 直接降级为 Neon 关键词/时间衰减检索，绝不卡死整条 RAG 链路
-  if (isDashScopeCircuitOpen()) return null
-
-  const controller = new AbortController()
-  // 严格预算 2.2s：避免跨境抖动时把 Promise.all 拖慢 6 秒
-  const timer = setTimeout(() => controller.abort(), 2200)
-  try {
-    const res = await fetch(`${baseUrl}/embeddings`, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        authorization: `Bearer ${apiKey}`
-      },
-      body: JSON.stringify({
-        model,
-        input: text.slice(0, 1500),
-        dimensions: 1024
-      }),
-      signal: controller.signal
-    })
-    if (!res.ok) {
-      if (res.status >= 500 || res.status === 429) recordDashScopeFailure()
-      return null
-    }
-    const data = (await res.json()) as { data?: Array<{ embedding?: number[] }> }
-    const vec = data.data?.[0]?.embedding
-    if (Array.isArray(vec) && vec.length === 1024) {
-      recordDashScopeSuccess()
-      return vec
-    }
-    return null
-  } catch {
-    // 建连或超时失败立刻联动打开主通道熔断器，后续对话流式请求直接 0ms 切海外备用通道
-    recordDashScopeFailure()
-    return null
-  } finally {
-    clearTimeout(timer)
-  }
 }
 
 type NeonSql = ReturnType<typeof neon>
@@ -438,81 +386,12 @@ ${memContext}${params.webContext ? `\n\n${params.webContext}` : ''}`
   ]
 }
 
-async function streamDashScopeChat(
-  params: {
-    baseUrl: string
-    apiKey: string
-    model: string
-    query: string
-    lang: 'zh' | 'en'
-    history: Array<{ role: 'user' | 'assistant'; content: string }>
-    blogHits: BlogHit[]
-    memories: MemoryHit[]
-    webContext?: string
-  },
-  onDelta: (chunk: string) => void
-): Promise<boolean> {
-  const models = [params.model, 'qwen-plus'].filter((v, i, arr) => Boolean(v) && arr.indexOf(v) === i)
-  const res = await streamDashScopeReliable({
-    baseUrl: params.baseUrl,
-    apiKey: params.apiKey,
-    models,
-    messages: buildChatMessages(params),
-    temperature: 0.3,
-    timeoutMs: 22000,
-    connectTimeoutMs: 4500,
-    onDelta
-  })
-  return res.ok
-}
-
-async function callDashScopeChat(params: {
-  baseUrl: string
-  apiKey: string
-  model: string
-  query: string
-  lang: 'zh' | 'en'
-  history: Array<{ role: 'user' | 'assistant'; content: string }>
-  blogHits: BlogHit[]
-  memories: MemoryHit[]
-  webContext?: string
-}): Promise<{ text: string; model: string } | null> {
-  const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), 20000)
-
-  try {
-    const res = await fetch(`${params.baseUrl}/chat/completions`, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        authorization: `Bearer ${params.apiKey}`
-      },
-      body: JSON.stringify({
-        model: params.model,
-        messages: buildChatMessages(params),
-        temperature: 0.3
-      }),
-      signal: controller.signal
-    })
-    if (!res.ok) return null
-    const data = (await res.json()) as {
-      choices?: Array<{ message?: { content?: string | null } }>
-    }
-    const text = (data.choices?.[0]?.message?.content ?? '').trim()
-    return text ? { text, model: params.model } : null
-  } catch {
-    return null
-  } finally {
-    clearTimeout(timer)
-  }
-}
-
 function buildFallbackAnswer(
   query: string,
   lang: 'zh' | 'en',
   blogHits: BlogHit[],
   memories: MemoryHit[],
-  cfg: { hasNeon: boolean; hasDashScope: boolean }
+  cfg: { hasNeon: boolean; hasLlm: boolean }
 ): string {
   const lines: string[] = []
   lines.push(
@@ -537,12 +416,12 @@ function buildFallbackAnswer(
     }
   }
 
-  if (!cfg.hasDashScope || !cfg.hasNeon) {
+  if (!cfg.hasLlm || !cfg.hasNeon) {
     lines.push('')
     lines.push(
       lang === 'en'
-        ? 'Tip: Set NEON_DATABASE_URL and DASHSCOPE_API_KEY in Vercel Environment Variables to enable live memory recall.'
-        : '提示：当前为离线检索模式，在 Vercel 环境变量中配置 NEON_DATABASE_URL 与 DASHSCOPE_API_KEY 后即可实时联动记忆库与千问模型。'
+        ? 'Tip: Set NEON_DATABASE_URL and GEMINI_API_KEY in Vercel Environment Variables to enable live memory recall.'
+        : '提示：当前为离线检索模式，在 Vercel 环境变量中配置 NEON_DATABASE_URL 与 GEMINI_API_KEY 后即可实时联动记忆库与 Gemini 模型。'
     )
   }
 

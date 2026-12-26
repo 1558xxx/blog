@@ -28,7 +28,7 @@ interface AgentReply {
   }
   connected: {
     neon: boolean
-    dashscope: boolean
+    llm?: boolean
   }
 }
 
@@ -113,7 +113,7 @@ export default function PersonalAgentSearch({ lang = 'zh' }: Props) {
           answer: '',
           model: null,
           sources: { blog: [], memories: [] },
-          connected: { neon: false, dashscope: false }
+          connected: { neon: false, llm: false }
         }
         setReply(currentReply)
 

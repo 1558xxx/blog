@@ -1,5 +1,5 @@
 import type { APIRoute } from 'astro'
-import { streamDashScopeReliable } from '@/lib/dashscope-stream'
+import { getGeminiKey, getGeminiModels, streamGeminiReliable } from '@/lib/gemini-stream'
 import {
   extractUrls,
   formatWebContext,
@@ -10,7 +10,6 @@ import {
 } from '@/lib/tinyfish'
 import {
   autoSummarizePastDays,
-  DEFAULT_DASHSCOPE_BASE,
   ensureEnglishSchema,
   extractAndSaveMemory,
   generateDailyDigest,
@@ -103,23 +102,12 @@ export const POST: APIRoute = async ({ request, url }) => {
   const userMessage = rawMessage || '请帮我看看这张图里的英语题目或内容，从零基础一步一步讲给我听。'
   const storedUserText = imageDataUrl ? `[图片提问] ${userMessage}` : userMessage
 
-  const apiKey = (process.env.DASHSCOPE_API_KEY ?? '').trim()
+  const apiKey = getGeminiKey()
   if (!apiKey) {
-    return json({ error: '尚未配置 DASHSCOPE_API_KEY。' }, 500)
+    return json({ error: '尚未配置 GEMINI_API_KEY。' }, 500)
   }
 
-  const baseUrl = (process.env.DASHSCOPE_BASE_URL ?? DEFAULT_DASHSCOPE_BASE).replace(/\/+$/, '')
-  // 视觉和文本均配置主备模型降级链
-  const visionCandidates = [
-    (process.env.DASHSCOPE_VISION_FAST_MODEL ?? 'qwen3-vl-flash').trim(),
-    (process.env.DASHSCOPE_VISION_MODEL ?? 'qwen3-vl-plus').trim(),
-    'qwen-vl-plus'
-  ].filter((v, idx, arr) => Boolean(v) && arr.indexOf(v) === idx)
-  const textCandidates = [
-    (process.env.DASHSCOPE_FAST_MODEL ?? 'qwen-flash').trim(),
-    (process.env.DASHSCOPE_CHAT_MODEL ?? 'qwen-plus').trim()
-  ].filter((v, idx, arr) => Boolean(v) && arr.indexOf(v) === idx)
-  const modelCandidates = imageDataUrl ? visionCandidates : textCandidates
+  const modelCandidates = getGeminiModels()
   const today = getBeijingDate(0)
 
   await ensureEnglishSchema(sql)
@@ -208,14 +196,12 @@ ${memContext}${webContext ? `\n\n${webContext}` : ''}`
 
       let fullAnswer = ''
 
-      const streamRes = await streamDashScopeReliable({
-        baseUrl,
+      const streamRes = await streamGeminiReliable({
         apiKey,
         models: modelCandidates,
         temperature: 0.35,
         timeoutMs: imageDataUrl ? 40000 : 20000,
-        connectTimeoutMs: 4500,
-        enableSearch: enableSearch && !imageDataUrl,
+        connectTimeoutMs: 5000,
         messages: [
           { role: 'system', content: systemPrompt },
           ...historyMsgs,

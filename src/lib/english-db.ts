@@ -1,4 +1,5 @@
 import { neon } from '@neondatabase/serverless'
+import { callGeminiOnce, getGeminiKey } from '@/lib/gemini-stream'
 
 export interface EnglishMessageRow {
   id: number
@@ -31,8 +32,6 @@ export interface EnglishDigestRow {
   msg_count: number
   updated_at: string
 }
-
-export const DEFAULT_DASHSCOPE_BASE = 'https://dashscope.aliyuncs.com/compatible-mode/v1'
 
 let schemaReady = false
 
@@ -175,30 +174,17 @@ export async function generateDailyDigest(
     .join('\n')
     .slice(0, 8000)
 
-  const apiKey = (process.env.DASHSCOPE_API_KEY ?? '').trim()
-  const baseUrl = (process.env.DASHSCOPE_BASE_URL ?? DEFAULT_DASHSCOPE_BASE).replace(/\/+$/, '')
-  const model = (process.env.DASHSCOPE_FAST_MODEL ?? 'qwen-flash').trim()
-
   let title = `${studyDate} 英语学习方法复盘`
   let summaryMd = ''
 
-  if (apiKey) {
-    const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), 18000)
-    try {
-      const res = await fetch(`${baseUrl}/chat/completions`, {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          authorization: `Bearer ${apiKey}`
-        },
-        body: JSON.stringify({
-          model,
-          temperature: 0.3,
-          messages: [
-            {
-              role: 'system',
-              content: `你是小陈的专属英语私教。小陈是一个零基础备考河南专升本英语的女孩子（美术生）。请根据她在 ${studyDate} 的全部英语问答记录，为她写一篇温柔、清晰、实用的每日学习复盘博客（Markdown 格式）。
+  if (getGeminiKey()) {
+    const llm = await callGeminiOnce({
+      temperature: 0.3,
+      timeoutMs: 18000,
+      messages: [
+        {
+          role: 'system',
+          content: `你是小陈的专属英语私教。小陈是一个零基础备考河南专升本英语的女孩子（美术生）。请根据她在 ${studyDate} 的全部英语问答记录，为她写一篇温柔、清晰、实用的每日学习复盘博客（Markdown 格式）。
 要求：
 1. 第一行只输出文章标题（格式：# 一句话概括今天学了什么，不要带日期，不超过 22 字）；
 2. 正文包含以下 4 个小节（用 ## 标题）：
@@ -208,35 +194,23 @@ export async function generateDailyDigest(
    - ## 明日复习小测（出 2 道极简小练习帮助巩固）
 3. 严格遵守硬约束：河南专升本英语是纯笔试（不考听力、不考口语），所有复习建议必须聚焦笔试拿分（看词认义、单选语法、阅读定位、翻译、作文），严禁出现练听力或练口语的建议。
 4. 称呼她小陈，语气温柔有陪伴感，真诚鼓励她慢慢来，严禁使用 Emoji 和感叹号。`
-            },
-            {
-              role: 'user',
-              content: `以下是小陈在 ${studyDate} 的聊天记录：\n\n${transcript}`
-            }
-          ]
-        }),
-        signal: controller.signal
-      })
-      if (res.ok) {
-        const data = (await res.json()) as {
-          choices?: Array<{ message?: { content?: string | null } }>
+        },
+        {
+          role: 'user',
+          content: `以下是小陈在 ${studyDate} 的聊天记录：\n\n${transcript}`
         }
-        const raw = (data.choices?.[0]?.message?.content ?? '').trim()
-        if (raw) {
-          const lines = raw.split('\n')
-          const first = lines[0]?.trim() ?? ''
-          if (first.startsWith('# ')) {
-            title = first.slice(2).trim() || title
-            summaryMd = lines.slice(1).join('\n').trim()
-          } else {
-            summaryMd = raw
-          }
-        }
+      ]
+    })
+    const raw = (llm?.text ?? '').trim()
+    if (raw) {
+      const lines = raw.split('\n')
+      const first = lines[0]?.trim() ?? ''
+      if (first.startsWith('# ')) {
+        title = first.slice(2).trim() || title
+        summaryMd = lines.slice(1).join('\n').trim()
+      } else {
+        summaryMd = raw
       }
-    } catch {
-      // fallback below
-    } finally {
-      clearTimeout(timer)
     }
   }
 
@@ -298,13 +272,7 @@ export async function extractAndSaveMemory(
   userText: string,
   assistantText: string
 ): Promise<void> {
-  const apiKey = (process.env.DASHSCOPE_API_KEY ?? '').trim()
-  if (!apiKey || userText.length < 4) return
-
-  const baseUrl = (process.env.DASHSCOPE_BASE_URL ?? DEFAULT_DASHSCOPE_BASE).replace(/\/+$/, '')
-  const model = (process.env.DASHSCOPE_FAST_MODEL ?? 'qwen-flash').trim()
-  const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), 8000)
+  if (!getGeminiKey() || userText.length < 4) return
 
   try {
     const existing = await listActiveMemories(sql)
@@ -315,20 +283,14 @@ export async function extractAndSaveMemory(
       )
       .join('\n')
 
-    const res = await fetch(`${baseUrl}/chat/completions`, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        authorization: `Bearer ${apiKey}`
-      },
-      body: JSON.stringify({
-        model,
-        temperature: 0.1,
-        response_format: { type: 'json_object' },
-        messages: [
-          {
-            role: 'system',
-            content: `你是英语学习画像管理员（遵循严格的事实表协议，防止记忆膨胀和自相矛盾）。
+    const llm = await callGeminiOnce({
+      temperature: 0.1,
+      timeoutMs: 8000,
+      jsonMode: true,
+      messages: [
+        {
+          role: 'system',
+          content: `你是英语学习画像管理员（遵循严格的事实表协议，防止记忆膨胀和自相矛盾）。
 硬规则：
 1. 标有「核心不可改」的记忆是永久权威规则（例如河南专升本纯笔试、不考听力和口语），绝不能修改、过期或写出与之矛盾的事实。
 2. 允许的模型标签只有 4 个：薄弱水平、在学内容、备考目标、做题偏好。每条内容必须 <= 80 字，简明客观。
@@ -340,20 +302,14 @@ export async function extractAndSaveMemory(
 
 === 当前活跃记忆 ===
 ${existingList}`
-          },
-          {
-            role: 'user',
-            content: `小陈问：${userText.slice(0, 400)}\n助教答：${assistantText.slice(0, 500)}`
-          }
-        ]
-      }),
-      signal: controller.signal
+        },
+        {
+          role: 'user',
+          content: `小陈问：${userText.slice(0, 400)}\n助教答：${assistantText.slice(0, 500)}`
+        }
+      ]
     })
-    if (!res.ok) return
-    const data = (await res.json()) as {
-      choices?: Array<{ message?: { content?: string | null } }>
-    }
-    const raw = (data.choices?.[0]?.message?.content ?? '').trim()
+    const raw = (llm?.text ?? '').trim()
     if (!raw) return
     const parsed = JSON.parse(raw) as {
       action?: 'skip' | 'add' | 'update' | 'expire'
@@ -418,7 +374,5 @@ ${existingList}`
     }
   } catch {
     // non-fatal background memory extraction
-  } finally {
-    clearTimeout(timer)
   }
 }
