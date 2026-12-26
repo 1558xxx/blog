@@ -1,6 +1,5 @@
-import crypto from 'node:crypto'
-import https from 'node:https'
 import type { APIRoute } from 'astro'
+import { streamDashScopeReliable } from '@/lib/dashscope-stream'
 import {
   autoSummarizePastDays,
   DEFAULT_DASHSCOPE_BASE,
@@ -22,94 +21,6 @@ function stripNoiseSymbols(text: string): string {
     .replace(/[\p{Extended_Pictographic}\u2600-\u27BF\u2B00-\u2BFF\uFE0F\u200D]/gu, '')
     .replace(/[→➔➜➡]/g, '，')
     .replace(/！/g, '。')
-}
-/** 使用 node:https 直连百炼流式接口，彻底绕开 Node undici 在跨洋请求上的 fetch failed / headersTimeout 坑 */
-function streamHttpsChat(params: {
-  endpointUrl: string
-  apiKey: string
-  payload: Record<string, unknown>
-  timeoutMs: number
-  onDelta: (chunk: string) => void
-}): Promise<{ ok: boolean; error?: string }> {
-  return new Promise((resolve) => {
-    const u = new URL(params.endpointUrl)
-    const bodyStr = JSON.stringify(params.payload)
-    let gotText = false
-    let settled = false
-
-    const finish = (result: { ok: boolean; error?: string }) => {
-      if (settled) return
-      settled = true
-      resolve(result)
-    }
-
-    const req = https.request(
-      {
-        protocol: u.protocol,
-        hostname: u.hostname,
-        port: u.port || 443,
-        path: `${u.pathname}${u.search}`,
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          'content-length': Buffer.byteLength(bodyStr),
-          authorization: `Bearer ${params.apiKey}`,
-          accept: 'text/event-stream'
-        },
-        timeout: params.timeoutMs
-      },
-      (res) => {
-        const status = res.statusCode ?? 0
-        if (status < 200 || status >= 300) {
-          let errBody = ''
-          res.setEncoding('utf8')
-          res.on('data', (c) => {
-            if (errBody.length < 300) errBody += c
-          })
-          res.on('end', () => finish({ ok: false, error: `HTTP ${status} ${errBody.slice(0, 140)}` }))
-          return
-        }
-
-        res.setEncoding('utf8')
-        let buf = ''
-        res.on('data', (chunk: string) => {
-          buf += chunk
-          const lines = buf.split('\n')
-          buf = lines.pop() ?? ''
-          for (const rawLine of lines) {
-            const line = rawLine.trim()
-            if (!line.startsWith('data:')) continue
-            const payload = line.slice(5).trim()
-            if (!payload || payload === '[DONE]') continue
-            try {
-              const parsed = JSON.parse(payload) as {
-                choices?: Array<{ delta?: { content?: string | null } }>
-              }
-              const delta = parsed.choices?.[0]?.delta?.content
-              if (delta) {
-                gotText = true
-                params.onDelta(delta)
-              }
-            } catch {
-              // ignore partial JSON
-            }
-          }
-        })
-        res.on('end', () => finish({ ok: gotText, error: gotText ? undefined : '空响应' }))
-        res.on('error', (err) => finish({ ok: gotText, error: err.message }))
-      }
-    )
-
-    req.on('timeout', () => {
-      req.destroy(new Error(`请求超时 (${Math.round(params.timeoutMs / 1000)}s)`))
-    })
-    req.on('error', (err) => {
-      finish({ ok: gotText, error: err.message })
-    })
-
-    req.write(bodyStr)
-    req.end()
-  })
 }
 
 /** GET：加载小陈的聊天记录、专属学习记忆与每日学习方法博客（并顺手触发隔天自动总结） */
@@ -193,15 +104,17 @@ export const POST: APIRoute = async ({ request, url }) => {
   }
 
   const baseUrl = (process.env.DASHSCOPE_BASE_URL ?? DEFAULT_DASHSCOPE_BASE).replace(/\/+$/, '')
-  // 有图优先走极速视觉模型 qwen3-vl-flash（关闭慢速思考模式，追平豆包 3-5 秒体验），失败自动回退 qwen3-vl-plus
+  // 视觉和文本均配置主备模型降级链
   const visionCandidates = [
     (process.env.DASHSCOPE_VISION_FAST_MODEL ?? 'qwen3-vl-flash').trim(),
     (process.env.DASHSCOPE_VISION_MODEL ?? 'qwen3-vl-plus').trim(),
     'qwen-vl-plus'
   ].filter((v, idx, arr) => Boolean(v) && arr.indexOf(v) === idx)
-  const modelCandidates = imageDataUrl
-    ? visionCandidates
-    : [(process.env.DASHSCOPE_FAST_MODEL ?? 'qwen-flash').trim()]
+  const textCandidates = [
+    (process.env.DASHSCOPE_FAST_MODEL ?? 'qwen-flash').trim(),
+    (process.env.DASHSCOPE_CHAT_MODEL ?? 'qwen-plus').trim()
+  ].filter((v, idx, arr) => Boolean(v) && arr.indexOf(v) === idx)
+  const modelCandidates = imageDataUrl ? visionCandidates : textCandidates
   const today = getBeijingDate(0)
 
   await ensureEnglishSchema(sql)
@@ -286,56 +199,47 @@ ${memContext}`
       }
 
       let fullAnswer = ''
-      let lastErr = ''
 
-      for (const candidateModel of modelCandidates) {
-        const res = await streamHttpsChat({
-          endpointUrl: `${baseUrl}/chat/completions`,
-          apiKey,
-          timeoutMs: imageDataUrl ? 45000 : 25000,
-          payload: {
-            model: candidateModel,
-            temperature: 0.35,
-            stream: true,
-            // 显式关闭 Qwen3 混合思考模式，跳过漫长的内部思考直接流式吐字
-            enable_thinking: false,
-            messages: [
-              { role: 'system', content: systemPrompt },
-              ...historyMsgs,
-              { role: 'user', content: currentUserPayload }
-            ]
-          },
-          onDelta: (chunk) => {
-            const clean = stripNoiseSymbols(chunk)
-            if (!clean) return
-            fullAnswer += clean
-            send('delta', { text: clean })
-          }
-        })
-
-        if (res.ok && fullAnswer) break
-        lastErr = `${candidateModel}: ${res.error ?? '未知错误'}`
-      }
-
-      if (!fullAnswer) {
-        fullAnswer = `刚才连模型遇到一点小问题（${lastErr || '超时'}），请再试一次。`
-        send('delta', { text: fullAnswer })
-      }
-
-      try {
-        await sql`
-          INSERT INTO xiaochen_english_messages (role, content, study_date)
-          VALUES ('assistant', ${fullAnswer}, ${today})
-        `
-        await extractAndSaveMemory(sql, userMessage, fullAnswer)
-        if (wantImmediateDigest) {
-          const digest = await generateDailyDigest(sql, today)
-          if (digest) {
-            send('digest', { digest })
-          }
+      const streamRes = await streamDashScopeReliable({
+        baseUrl,
+        apiKey,
+        models: modelCandidates,
+        temperature: 0.35,
+        timeoutMs: imageDataUrl ? 45000 : 25000,
+        messages: [
+          { role: 'system', content: systemPrompt },
+          ...historyMsgs,
+          { role: 'user', content: currentUserPayload }
+        ],
+        onDelta: (chunk) => {
+          const clean = stripNoiseSymbols(chunk)
+          if (!clean) return
+          fullAnswer += clean
+          send('delta', { text: clean })
         }
-      } catch {
-        // non-fatal
+      })
+
+      if (!streamRes.ok || !fullAnswer) {
+        send('delta', {
+          text: `刚才连模型遇到一点小问题（${streamRes.error || '网络超时'}），请再试一次。`
+        })
+      } else {
+        // 只有模型真正成功回复时才持久化进历史库，避免失败提示污染上下文
+        try {
+          await sql`
+            INSERT INTO xiaochen_english_messages (role, content, study_date)
+            VALUES ('assistant', ${fullAnswer}, ${today})
+          `
+          await extractAndSaveMemory(sql, userMessage, fullAnswer)
+          if (wantImmediateDigest) {
+            const digest = await generateDailyDigest(sql, today)
+            if (digest) {
+              send('digest', { digest })
+            }
+          }
+        } catch {
+          // non-fatal
+        }
       }
 
       send('done', { ok: true })
