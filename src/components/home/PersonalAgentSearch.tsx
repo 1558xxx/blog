@@ -165,39 +165,14 @@ export default function PersonalAgentSearch({ lang = 'zh' }: Props) {
       className='rounded-2xl border border-border bg-background/90 p-4 shadow-sm transition-shadow hover:shadow-md sm:p-5'
     >
       {/* Header */}
-      <div className='flex flex-wrap items-center justify-between gap-2'>
-        <div className='flex items-center gap-2.5'>
-          <span className='relative flex size-2.5 items-center justify-center'>
-            <span className='absolute inline-flex size-full animate-ping rounded-full bg-emerald-400 opacity-60' />
-            <span className='relative inline-flex size-2 rounded-full bg-emerald-500' />
-          </span>
-          <h2 className='m-0 text-sm font-semibold text-foreground sm:text-base'>
-            {isEn ? 'Personal Agent · Blog & Memory Search' : 'Personal Agent · 博客与记忆检索'}
-          </h2>
-        </div>
-        <div className='flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground'>
-          <span className='rounded-full border border-border bg-muted/40 px-2 py-0.5'>
-            {isEn ? 'Blog Index' : '博客全站索引'}
-          </span>
-          <span className='rounded-full border border-border bg-muted/40 px-2 py-0.5'>
-            {reply
-              ? reply.connected.neon
-                ? isEn
-                  ? 'Neon Memory Live'
-                  : 'Neon 记忆已连通'
-                : isEn
-                  ? 'Neon Offline'
-                  : 'Neon 待配置'
-              : isEn
-                ? 'Neon Track A Memory'
-                : 'Personal Agent 记忆库'}
-          </span>
-          {reply?.model && (
-            <span className='rounded-full border border-primary/30 bg-primary/10 px-2 py-0.5 font-mono text-primary'>
-              {reply.model}
-            </span>
-          )}
-        </div>
+      <div className='flex items-center gap-2.5'>
+        <span className='relative flex size-2.5 items-center justify-center'>
+          <span className='absolute inline-flex size-full animate-ping rounded-full bg-emerald-400 opacity-60' />
+          <span className='relative inline-flex size-2 rounded-full bg-emerald-500' />
+        </span>
+        <h2 className='m-0 text-sm font-semibold text-foreground sm:text-base'>
+          {isEn ? 'Personal Agent · Blog & Memory Search' : 'Personal Agent · 博客与记忆检索'}
+        </h2>
       </div>
 
       {/* Search Form */}
