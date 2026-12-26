@@ -1,0 +1,33 @@
+---
+import PageLayout from '@/layouts/BaseLayout.astro'
+import EnglishStudio from '@/components/english/EnglishStudio'
+
+export const prerender = true
+---
+
+<PageLayout
+  meta={{
+    title: '小陈的英语学习',
+    description: '小陈专属的英语学习聊天助教与每日学习方法复盘博客（独立记忆库 + 按日期归档）'
+  }}
+  highlightColor='#4E8FA8'
+>
+  <main class='mx-auto w-full max-w-4xl py-6'>
+    <div class='mb-6 flex flex-wrap items-center justify-between gap-3'>
+      <div>
+        <a
+          href='/'
+          class='text-xs text-muted-foreground no-underline transition-colors hover:text-foreground'
+        >
+          ← 返回首页
+        </a>
+        <h1 class='mt-2 mb-1 text-2xl font-bold text-foreground sm:text-3xl'>小陈的英语学习</h1>
+        <p class='m-0 text-sm text-muted-foreground'>
+          专属英语私教聊天室 + 独立学习记忆 + 隔天自动沉淀的每日学习方法二级博客
+        </p>
+      </div>
+    </div>
+
+    <EnglishStudio client:load />
+  </main>
+</PageLayout>

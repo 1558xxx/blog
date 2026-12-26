@@ -1,0 +1,105 @@
+---
+import PageLayout from '@/layouts/BaseLayout.astro'
+import { ensureEnglishSchema, getNeonSql, type EnglishDigestRow } from '@/lib/english-db'
+
+export const prerender = false
+
+const date = (Astro.params.date ?? '').trim()
+let digest: EnglishDigestRow | null = null
+
+const sql = getNeonSql()
+if (sql && /^\d{4}-\d{2}-\d{2}$/.test(date)) {
+  try {
+    await ensureEnglishSchema(sql)
+    const rows = (await sql`
+      SELECT id, study_date, title, summary_md, msg_count, updated_at
+      FROM xiaochen_english_digests
+      WHERE study_date = ${date}
+      LIMIT 1
+    `) as EnglishDigestRow[]
+    digest = rows[0] ?? null
+  } catch {
+    digest = null
+  }
+}
+
+/** 将简洁的每日复盘 Markdown 转为结构化块以便安全渲染 */
+function parseMdBlocks(md: string) {
+  return md.split('\n').map((line) => {
+    const trimmed = line.trim()
+    if (!trimmed) return { type: 'spacer' as const, text: '' }
+    if (trimmed.startsWith('### ')) return { type: 'h3' as const, text: trimmed.slice(4) }
+    if (trimmed.startsWith('## ')) return { type: 'h2' as const, text: trimmed.slice(3) }
+    if (/^[-*•]\s+/.test(trimmed)) return { type: 'li' as const, text: trimmed.replace(/^[-*•]\s+/, '') }
+    if (/^\d+\.\s+/.test(trimmed)) return { type: 'li' as const, text: trimmed.replace(/^\d+\.\s+/, '') }
+    return { type: 'p' as const, text: trimmed }
+  })
+}
+
+const blocks = digest ? parseMdBlocks(digest.summary_md) : []
+---
+
+<PageLayout
+  meta={{
+    title: digest ? `${digest.study_date} · ${digest.title} · 小陈的英语学习` : '未找到学习记录',
+    description: digest ? `小陈在 ${digest.study_date} 的英语学习方法总结` : '该日期暂无学习总结'
+  }}
+  highlightColor='#4E8FA8'
+>
+  <main class='mx-auto w-full max-w-3xl py-8'>
+    <a
+      href='/english'
+      class='inline-flex items-center gap-1 text-xs text-muted-foreground no-underline transition-colors hover:text-foreground'
+    >
+      ← 返回小陈的英语学习
+    </a>
+
+    {
+      digest ? (
+        <article class='mt-5 rounded-2xl border border-border bg-background p-6 shadow-xs sm:p-8'>
+          <header class='border-b border-border pb-4'>
+            <div class='flex flex-wrap items-center gap-2 text-xs text-muted-foreground'>
+              <span class='rounded-full bg-primary/10 px-2.5 py-0.5 font-mono font-semibold text-primary'>
+                {digest.study_date}
+              </span>
+              <span>基于当日 {digest.msg_count} 条英语对话自动归纳</span>
+            </div>
+            <h1 class='mt-3 mb-0 text-2xl font-bold text-foreground'>{digest.title}</h1>
+          </header>
+
+          <div class='mt-6 space-y-2.5 text-sm leading-relaxed text-foreground'>
+            {blocks.map((b) =>
+              b.type === 'spacer' ? (
+                <div class='h-2' />
+              ) : b.type === 'h2' ? (
+                <h2 class='mt-6 mb-2 text-lg font-semibold text-foreground'>{b.text}</h2>
+              ) : b.type === 'h3' ? (
+                <h3 class='mt-4 mb-1 text-base font-semibold text-foreground'>{b.text}</h3>
+              ) : b.type === 'li' ? (
+                <div class='flex items-start gap-2 pl-1'>
+                  <span class='mt-2 size-1.5 shrink-0 rounded-full bg-primary/70' />
+                  <p class='m-0 flex-1'>{b.text}</p>
+                </div>
+              ) : (
+                <p class='m-0'>{b.text}</p>
+              )
+            )}
+          </div>
+        </article>
+      ) : (
+        <div class='mt-6 rounded-2xl border border-dashed border-border bg-background p-8 text-center'>
+          <h1 class='text-lg font-semibold text-foreground'>这一天还没有生成学习总结</h1>
+          <p class='mt-2 text-sm text-muted-foreground'>
+            返回「小陈的英语学习」和助教聊几句，然后点击「立即总结今天的方法」就会自动生成啦。
+          </p>
+          <a
+            href='/english'
+            class='mt-4 inline-block rounded-xl bg-primary px-4 py-2 text-sm font-medium text-primary-foreground no-underline'
+          >
+            去和英语助教聊天 →
+          </a>
+        </div>
+      )
+    }
+  </main>
+</PageLayout>
