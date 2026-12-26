@@ -132,6 +132,7 @@ export default function PersonalAgentSearch({ lang = 'zh' }: Props) {
   const isEn = lang === 'en'
   const [input, setInput] = useState('')
   const [loading, setLoading] = useState(false)
+  const [streaming, setStreaming] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [reply, setReply] = useState<AgentReply | null>(null)
   const [history, setHistory] = useState<Array<{ role: 'user' | 'assistant'; content: string }>>([])
@@ -145,21 +146,98 @@ export default function PersonalAgentSearch({ lang = 'zh' }: Props) {
     if (!q || loading) return
     setInput(q)
     setLoading(true)
+    setStreaming(false)
     setError(null)
+    setShowSources(false)
 
     try {
       const res = await fetch('/api/personal-agent', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ query: q, lang, history })
+        body: JSON.stringify({ query: q, lang, history, stream: true })
       })
+
+      const contentType = res.headers.get('content-type') ?? ''
+      if (!res.ok) {
+        const errData = (await res.json().catch(() => ({}))) as { error?: string }
+        setError(errData.error ?? (isEn ? 'Request failed.' : '请求失败，请稍后重试。'))
+        return
+      }
+
+      // 优先走 SSE 逐字流式渲染
+      if (contentType.includes('text/event-stream') && res.body) {
+        setStreaming(true)
+        const reader = res.body.getReader()
+        const decoder = new TextDecoder()
+        let buffer = ''
+        let accumulated = ''
+        let currentReply: AgentReply = {
+          query: q,
+          answer: '',
+          model: null,
+          sources: { blog: [], memories: [] },
+          connected: { neon: false, dashscope: false }
+        }
+        setReply(currentReply)
+
+        while (true) {
+          const { value, done } = await reader.read()
+          if (done) break
+          buffer += decoder.decode(value, { stream: true })
+          const blocks = buffer.split('\n\n')
+          buffer = blocks.pop() ?? ''
+
+          for (const block of blocks) {
+            let evType = 'message'
+            let dataStr = ''
+            for (const line of block.split('\n')) {
+              if (line.startsWith('event:')) evType = line.slice(6).trim()
+              else if (line.startsWith('data:')) dataStr += line.slice(5).trim()
+            }
+            if (!dataStr) continue
+            try {
+              const payload = JSON.parse(dataStr) as Record<string, unknown>
+              if (evType === 'meta') {
+                currentReply = {
+                  ...currentReply,
+                  model: (payload.model as string | null) ?? null,
+                  sources: (payload.sources as AgentReply['sources']) ?? currentReply.sources,
+                  connected: (payload.connected as AgentReply['connected']) ?? currentReply.connected
+                }
+                setReply({ ...currentReply })
+                if (currentReply.sources.memories.length > 0 && /对话|记忆|最近|进展|memory|recent/i.test(q)) {
+                  setActiveTab('memory')
+                } else {
+                  setActiveTab('blog')
+                }
+              } else if (evType === 'delta' && typeof payload.text === 'string') {
+                accumulated += payload.text
+                currentReply = { ...currentReply, answer: accumulated }
+                setReply({ ...currentReply })
+              }
+            } catch {
+              // ignore malformed SSE chunk
+            }
+          }
+        }
+
+        if (accumulated) {
+          setHistory((prev) => [
+            ...prev.slice(-4),
+            { role: 'user', content: q },
+            { role: 'assistant', content: accumulated }
+          ])
+        }
+        return
+      }
+
+      // 兜底兼容普通 JSON 返回
       const data = (await res.json()) as AgentReply & { error?: string }
-      if (!res.ok || data.error) {
-        setError(data.error ?? (isEn ? 'Request failed.' : '请求失败，请稍后重试。'))
+      if (data.error) {
+        setError(data.error)
         return
       }
       setReply(data)
-      setShowSources(false)
       setHistory((prev) => [...prev.slice(-4), { role: 'user', content: q }, { role: 'assistant', content: data.answer }])
       if (data.sources.memories.length > 0 && /对话|记忆|最近|进展|memory|recent/i.test(q)) {
         setActiveTab('memory')
@@ -170,6 +248,7 @@ export default function PersonalAgentSearch({ lang = 'zh' }: Props) {
       setError(isEn ? 'Network error while contacting Personal Agent.' : '网络异常，暂时无法连接 Personal Agent。')
     } finally {
       setLoading(false)
+      setStreaming(false)
     }
   }
 
@@ -242,7 +321,16 @@ export default function PersonalAgentSearch({ lang = 'zh' }: Props) {
       {reply && (
         <div className='mt-4 space-y-3 border-t border-border pt-4'>
           <div className='space-y-1.5 rounded-xl border border-border bg-muted/20 px-4 py-3 text-sm text-foreground'>
-            {renderAnswerLines(reply.answer)}
+            {reply.answer ? (
+              renderAnswerLines(reply.answer)
+            ) : (
+              <p className='m-0 text-xs text-muted-foreground'>
+                {isEn ? 'Retrieving blog & memory...' : '正在检索博客与记忆库...'}
+              </p>
+            )}
+            {streaming && (
+              <span className='inline-block h-3.5 w-1.5 animate-pulse rounded-sm bg-primary/70 align-middle' />
+            )}
           </div>
 
           {/* Collapsible evidence drawer (collapsed by default) */}
