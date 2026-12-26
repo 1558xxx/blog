@@ -371,9 +371,9 @@ export default function EnglishStudio() {
             <p className='text-center text-xs text-muted-foreground'>正在加载聊天记录...</p>
           ) : messages.length === 0 ? (
             <div className='mx-auto max-w-md rounded-2xl border border-dashed border-border bg-background p-5 text-center'>
-              <p className='m-0 text-sm font-medium text-foreground'>你好小陈，欢迎来到你的专属英语学习空间</p>
+              <p className='m-0 text-sm font-medium text-foreground'>小陈你好，欢迎来到你的专属英语学习空间</p>
               <p className='mt-1.5 mb-0 text-xs leading-relaxed text-muted-foreground'>
-                不管是背单词、改句子、拆长难句还是练口语，都可以直接在这里发消息问我。我会记住你的薄弱点，并按日期帮你沉淀成每日学习方法博客。
+                零基础慢慢来完全来得及，不管是背单词、看语法、拆长难句，还是直接拍试卷题目发过来，我都会一步一步讲透，并按日期帮你整理成每日学习方法笔记。
               </p>
             </div>
           ) : (
