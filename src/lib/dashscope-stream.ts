@@ -207,8 +207,9 @@ function getConfiguredFallbacks(): FallbackProvider[] {
   const geminiKey = (process.env.GEMINI_API_KEY ?? '').trim()
   if (geminiKey) {
     const geminiModels = [
-      (process.env.GEMINI_MODEL ?? 'gemini-2.5-flash').trim(),
-      'gemini-2.0-flash'
+      (process.env.GEMINI_MODEL ?? 'gemini-2.5-flash-lite').trim(),
+      'gemini-2.5-flash',
+      'gemini-3.1-flash-lite-preview'
     ].filter((v, i, arr) => Boolean(v) && arr.indexOf(v) === i)
     list.push({
       name: 'Gemini 海外直连通道',
@@ -300,7 +301,8 @@ export async function streamDashScopeReliable(opts: StreamChatOptions): Promise<
         return { ok: true, model }
       }
       lastError = `${model}: ${res.error ?? 'unknown error'}`
-      if (!res.retryable) break
+      // 401/403 密钥无效才终止当前通道，404/429 等单模型问题继续尝试列表中的下一个模型
+      if (res.status === 401 || res.status === 403) break
     }
   }
 
