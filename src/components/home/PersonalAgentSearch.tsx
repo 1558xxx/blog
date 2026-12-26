@@ -119,6 +119,7 @@ export default function PersonalAgentSearch({ lang = 'zh' }: Props) {
   const [reply, setReply] = useState<AgentReply | null>(null)
   const [history, setHistory] = useState<Array<{ role: 'user' | 'assistant'; content: string }>>([])
   const [activeTab, setActiveTab] = useState<'blog' | 'memory'>('blog')
+  const [showSources, setShowSources] = useState(false)
 
   const suggestions = isEn ? SUGGESTIONS_EN : SUGGESTIONS_ZH
 
@@ -141,6 +142,7 @@ export default function PersonalAgentSearch({ lang = 'zh' }: Props) {
         return
       }
       setReply(data)
+      setShowSources(false)
       setHistory((prev) => [...prev.slice(-4), { role: 'user', content: q }, { role: 'assistant', content: data.answer }])
       if (data.sources.memories.length > 0 && /对话|记忆|最近|进展|memory|recent/i.test(q)) {
         setActiveTab('memory')
@@ -226,33 +228,25 @@ export default function PersonalAgentSearch({ lang = 'zh' }: Props) {
             {renderAnswerLines(reply.answer)}
           </div>
 
-          {/* Evidence tabs */}
+          {/* Collapsible evidence drawer (collapsed by default) */}
           {(reply.sources.blog.length > 0 || reply.sources.memories.length > 0) && (
             <div className='space-y-2'>
-              <div className='flex items-center gap-2 text-xs'>
+              <div className='flex flex-wrap items-center gap-2 text-xs'>
                 <button
                   type='button'
-                  onClick={() => setActiveTab('blog')}
-                  className={`cursor-pointer rounded-lg border px-2.5 py-1 font-medium transition-colors ${
-                    activeTab === 'blog'
-                      ? 'border-primary bg-primary/10 text-primary'
-                      : 'border-border bg-background text-muted-foreground hover:text-foreground'
-                  }`}
+                  onClick={() => setShowSources((v) => !v)}
+                  className='inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-border bg-background px-2.5 py-1 font-medium text-muted-foreground transition-colors hover:border-primary/50 hover:text-foreground'
                 >
-                  {isEn ? `Related Blog (${reply.sources.blog.length})` : `相关博客文章 (${reply.sources.blog.length})`}
-                </button>
-                <button
-                  type='button'
-                  onClick={() => setActiveTab('memory')}
-                  className={`cursor-pointer rounded-lg border px-2.5 py-1 font-medium transition-colors ${
-                    activeTab === 'memory'
-                      ? 'border-primary bg-primary/10 text-primary'
-                      : 'border-border bg-background text-muted-foreground hover:text-foreground'
-                  }`}
-                >
-                  {isEn
-                    ? `Agent Memories (${reply.sources.memories.length})`
-                    : `近期对话与记忆 (${reply.sources.memories.length})`}
+                  <span>
+                    {showSources
+                      ? isEn
+                        ? 'Hide details'
+                        : '收起详细来源'
+                      : isEn
+                        ? `Show details (${reply.sources.blog.length} posts · ${reply.sources.memories.length} memories)`
+                        : `展开详细来源（${reply.sources.blog.length} 篇博客 · ${reply.sources.memories.length} 条记忆）`}
+                  </span>
+                  <span className='text-[10px]'>{showSources ? '▴' : '▾'}</span>
                 </button>
                 {history.length > 0 && (
                   <button
@@ -260,6 +254,7 @@ export default function PersonalAgentSearch({ lang = 'zh' }: Props) {
                     onClick={() => {
                       setReply(null)
                       setHistory([])
+                      setShowSources(false)
                       setInput('')
                     }}
                     className='ml-auto cursor-pointer text-[11px] text-muted-foreground hover:text-foreground'
@@ -269,49 +264,93 @@ export default function PersonalAgentSearch({ lang = 'zh' }: Props) {
                 )}
               </div>
 
-              {activeTab === 'blog' ? (
-                <div className='grid grid-cols-1 gap-2 sm:grid-cols-2'>
-                  {reply.sources.blog.map((b) => (
-                    <a
-                      key={b.url}
-                      href={b.url}
-                      className='group flex flex-col gap-1 rounded-xl border border-border bg-background p-3 no-underline transition-colors hover:border-primary/50 hover:bg-muted/20'
+              {showSources && (
+                <div className='space-y-2 pt-1'>
+                  <div className='flex items-center gap-2 text-xs'>
+                    <button
+                      type='button'
+                      onClick={() => setActiveTab('blog')}
+                      className={`cursor-pointer rounded-lg border px-2.5 py-1 font-medium transition-colors ${
+                        activeTab === 'blog'
+                          ? 'border-primary bg-primary/10 text-primary'
+                          : 'border-border bg-background text-muted-foreground hover:text-foreground'
+                      }`}
                     >
-                      <div className='flex items-center justify-between gap-2 text-[11px] text-muted-foreground'>
-                        <span className='rounded bg-muted px-1.5 py-0.5 font-medium'>
-                          {COLLECTION_BADGE[b.collection]}
-                        </span>
-                        <span className='font-mono'>{b.date}</span>
-                      </div>
-                      <div className='line-clamp-1 text-xs font-semibold text-foreground group-hover:text-primary'>
-                        {b.title}
-                      </div>
-                      <p className='m-0 line-clamp-2 text-[11.5px] leading-relaxed text-muted-foreground'>
-                        {b.excerpt}
-                      </p>
-                    </a>
-                  ))}
-                </div>
-              ) : reply.sources.memories.length > 0 ? (
-                <div className='space-y-1.5'>
-                  {reply.sources.memories.map((m, i) => (
-                    <div
-                      key={`${m.title}-${i}`}
-                      className='rounded-xl border border-border bg-background px-3 py-2 text-xs'
+                      {isEn ? `Related Blog (${reply.sources.blog.length})` : `相关博客文章 (${reply.sources.blog.length})`}
+                    </button>
+                    <button
+                      type='button'
+                      onClick={() => setActiveTab('memory')}
+                      className={`cursor-pointer rounded-lg border px-2.5 py-1 font-medium transition-colors ${
+                        activeTab === 'memory'
+                          ? 'border-primary bg-primary/10 text-primary'
+                          : 'border-border bg-background text-muted-foreground hover:text-foreground'
+                      }`}
                     >
-                      <div className='flex items-center justify-between gap-2 text-[11px] text-muted-foreground'>
-                        <span className='font-medium text-primary'>{MEMORY_BADGE[m.kind]} · {m.title}</span>
-                        {m.date && <span className='font-mono'>{m.date}</span>}
-                      </div>
-                      <p className='mt-1 mb-0 leading-relaxed text-foreground/90'>{m.content}</p>
+                      {isEn
+                        ? `Agent Memories (${reply.sources.memories.length})`
+                        : `近期对话与记忆 (${reply.sources.memories.length})`}
+                    </button>
+                  </div>
+
+                  {activeTab === 'blog' ? (
+                    <div className='grid grid-cols-1 gap-2 sm:grid-cols-2'>
+                      {reply.sources.blog.map((b) => (
+                        <a
+                          key={b.url}
+                          href={b.url}
+                          className='group flex flex-col gap-1 rounded-xl border border-border bg-background p-3 no-underline transition-colors hover:border-primary/50 hover:bg-muted/20'
+                        >
+                          <div className='flex items-center justify-between gap-2 text-[11px] text-muted-foreground'>
+                            <span className='rounded bg-muted px-1.5 py-0.5 font-medium'>
+                              {COLLECTION_BADGE[b.collection]}
+                            </span>
+                            <span className='font-mono'>{b.date}</span>
+                          </div>
+                          <div className='line-clamp-1 text-xs font-semibold text-foreground group-hover:text-primary'>
+                            {b.title}
+                          </div>
+                          <p className='m-0 line-clamp-2 text-[11.5px] leading-relaxed text-muted-foreground'>
+                            {b.excerpt}
+                          </p>
+                        </a>
+                      ))}
                     </div>
-                  ))}
-                </div>
-              ) : (
-                <div className='rounded-xl border border-dashed border-border px-3 py-2.5 text-xs text-muted-foreground'>
-                  {isEn
-                    ? 'No Neon memories returned yet. Make sure NEON_DATABASE_URL is configured on Vercel.'
-                    : '暂未召回 Neon 记忆条目（若刚上线，请在 Vercel 环境变量中填入 NEON_DATABASE_URL 与 DASHSCOPE_API_KEY）。'}
+                  ) : reply.sources.memories.length > 0 ? (
+                    <div className='max-h-80 space-y-1.5 overflow-y-auto pr-1'>
+                      {reply.sources.memories.map((m, i) => {
+                        const cleanTitle = m.title.replace(/^(状态槽|近期对话 \/ 叙事记忆|长期记忆|近期对话摘要)\s*·?\s*/, '')
+                        const cleanContent = m.content
+                          .replace(/<[^>]+>/g, ' ')
+                          .replace(/import\s+[\s\S]*?['"][^'"]+['"]/g, ' ')
+                          .replace(/\s+/g, ' ')
+                          .trim()
+                        return (
+                          <div
+                            key={`${m.title}-${i}`}
+                            className='rounded-xl border border-border bg-background px-3 py-2 text-xs'
+                          >
+                            <div className='flex items-center justify-between gap-2 text-[11px] text-muted-foreground'>
+                              <span className='font-medium text-primary'>
+                                {MEMORY_BADGE[m.kind]}
+                                {cleanTitle ? ` · ${cleanTitle}` : ''}
+                              </span>
+                              {m.date && <span className='font-mono'>{m.date}</span>}
+                            </div>
+                            <p className='mt-1 mb-0 line-clamp-3 leading-relaxed text-foreground/90'>
+                              {cleanContent}
+                            </p>
+                          </div>
+                        )
+                      })}
+                    </div>
+                  ) : (
+                    <div className='rounded-xl border border-dashed border-border px-3 py-2.5 text-xs text-muted-foreground'>
+                      {isEn
+                        ? 'No Neon memories returned yet.'
+                        : '暂未召回 Neon 记忆条目。'}
+                    </div>
+                  )}
                 </div>
               )}
             </div>
