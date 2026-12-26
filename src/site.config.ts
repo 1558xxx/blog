@@ -7,7 +7,7 @@ export const theme: ThemeUserConfig = {
   /** 作者名称，会用于首页与版权声明 */
   author: '清欢',
   /** 网站简介，会用于页面元数据 */
-  description: '记录从做题蛆到实践人',
+  description: '记录从做题到实践',
   /** 网站默认图标，需填写位于 `public/` 目录下的图片路径 */
   favicon: '/favicon/favicon.ico',
   /** 网站默认语言与日期格式配置 */

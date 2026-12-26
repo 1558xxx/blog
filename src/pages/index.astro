@@ -85,11 +85,28 @@ const latestTalk = talks[0]
         {__JOJO__ && <JojoHero client:idle lang='zh' staticSvg={jojoSeatSvg} />}
       </div>
 
-      <div class='flex flex-col items-center gap-y-4'>
+      <div class='flex flex-col items-center gap-y-3'>
         <h1 class='text-3xl font-bold' data-jojo-piece='name'>{config.author}</h1>
-        <div class='flex flex-wrap justify-center gap-x-7 gap-y-3' data-jojo-piece='labels'>
-          <Label title={config.description}>
+        <p class='m-0 text-sm text-muted-foreground'>{config.description}</p>
+        <div class='flex flex-wrap justify-center gap-x-6 gap-y-2' data-jojo-piece='labels'>
+          <Label title='四川成都'>
             <Icon name='location' class='size-5' slot='icon' />
+          </Label>
+          <Label title='电子科技大学'>
+            <svg
+              slot='icon'
+              class='size-5'
+              viewBox='0 0 24 24'
+              fill='none'
+              stroke='currentColor'
+              stroke-width='1.8'
+              stroke-linecap='round'
+              stroke-linejoin='round'
+              aria-hidden='true'
+            >
+              <path d='M22 10v6M2 10l10-5 10 5-10 5z' />
+              <path d='M6 12v5c3 3 9 3 12 0v-5' />
+            </svg>
           </Label>
           <Label title='2223991894@qq.com' as='a' href='mailto:2223991894@qq.com'>
             <Icon name='email' class='size-5' slot='icon' />
