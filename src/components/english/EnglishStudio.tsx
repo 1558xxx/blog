@@ -96,6 +96,7 @@ export default function EnglishStudio() {
   const [today, setToday] = useState('')
   const [input, setInput] = useState('')
   const [pendingImage, setPendingImage] = useState<string | null>(null)
+  const [enableSearch, setEnableSearch] = useState(true)
   const [loadingInit, setLoadingInit] = useState(true)
   const [sending, setSending] = useState(false)
   const [summarizing, setSummarizing] = useState(false)
@@ -186,7 +187,8 @@ export default function EnglishStudio() {
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
           message: text,
-          imageDataUrl: imgToSend ?? undefined
+          imageDataUrl: imgToSend ?? undefined,
+          enableSearch
         })
       })
 
@@ -455,7 +457,20 @@ export default function EnglishStudio() {
               title='从手机相册选择图片或拍照提问'
               className='shrink-0 cursor-pointer rounded-xl border border-border bg-muted/20 px-3 py-2.5 text-sm font-medium text-foreground transition-colors hover:border-primary/50 hover:bg-muted/40 disabled:opacity-50'
             >
-              📷 传图
+              传图
+            </button>
+            <button
+              type='button'
+              disabled={sending}
+              onClick={() => setEnableSearch((v) => !v)}
+              title='开启后可自动联网查询最新河南专升本考试政策、时间与真题'
+              className={`shrink-0 cursor-pointer rounded-xl border px-3 py-2.5 text-xs font-medium transition-colors disabled:opacity-50 ${
+                enableSearch
+                  ? 'border-primary/50 bg-primary/10 text-primary'
+                  : 'border-border bg-muted/20 text-muted-foreground hover:text-foreground'
+              }`}
+            >
+              {enableSearch ? '联网：开' : '联网：关'}
             </button>
             <input
               type='text'

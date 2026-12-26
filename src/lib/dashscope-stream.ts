@@ -7,6 +7,8 @@ export interface StreamChatOptions {
   messages: unknown[]
   temperature?: number
   timeoutMs?: number
+  /** 是否开启阿里云百炼原生联网搜索（仅对非视觉模型生效，模型按需自动触发） */
+  enableSearch?: boolean
   onDelta: (chunk: string) => void
 }
 
@@ -150,6 +152,11 @@ export async function streamDashScopeReliable(opts: StreamChatOptions): Promise<
     // 仅对 Qwen3 混合思考模型显式关闭深度思考，避免非 Qwen3 模型兼容性问题
     if (/^qwen3/i.test(model)) {
       payload.enable_thinking = false
+    }
+    // 仅对文本模型开启百炼原生联网搜索（turbo 策略延迟最低，且由模型自主判断是否需要搜索）
+    if (opts.enableSearch && !/vl/i.test(model)) {
+      payload.enable_search = true
+      payload.search_options = { search_strategy: 'turbo' }
     }
 
     for (let attempt = 0; attempt < 2; attempt++) {

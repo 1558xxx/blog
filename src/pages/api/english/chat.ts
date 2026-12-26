@@ -84,8 +84,10 @@ export const POST: APIRoute = async ({ request, url }) => {
   const body = (await request.json().catch(() => ({}))) as {
     message?: string
     imageDataUrl?: string
+    enableSearch?: boolean
   }
   const rawMessage = (body.message ?? '').trim()
+  const enableSearch = body.enableSearch !== false
   const imageDataUrl =
     typeof body.imageDataUrl === 'string' && body.imageDataUrl.startsWith('data:image/')
       ? body.imageDataUrl
@@ -206,6 +208,7 @@ ${memContext}`
         models: modelCandidates,
         temperature: 0.35,
         timeoutMs: imageDataUrl ? 45000 : 25000,
+        enableSearch: enableSearch && !imageDataUrl,
         messages: [
           { role: 'system', content: systemPrompt },
           ...historyMsgs,
