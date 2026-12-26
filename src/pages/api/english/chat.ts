@@ -186,10 +186,10 @@ export const POST: APIRoute = async ({ request, url }) => {
   }
 
   const baseUrl = (process.env.DASHSCOPE_BASE_URL ?? DEFAULT_DASHSCOPE_BASE).replace(/\/+$/, '')
+  // 有图走多模态视觉模型 qwen3-vl-plus（直接经 node:https 传 80KB 压缩 Base64，避免百炼反向回拉 Vercel 跨境超时）
   const visionCandidates = [
     (process.env.DASHSCOPE_VISION_MODEL ?? 'qwen3-vl-plus').trim(),
-    'qwen-vl-plus',
-    'qwen-vl-max'
+    'qwen-vl-plus'
   ].filter((v, idx, arr) => Boolean(v) && arr.indexOf(v) === idx)
   const modelCandidates = imageDataUrl
     ? visionCandidates
@@ -197,29 +197,6 @@ export const POST: APIRoute = async ({ request, url }) => {
   const today = getBeijingDate(0)
 
   await ensureEnglishSchema(sql)
-
-  // 若携带图片：先存入 Neon 临时表生成公网短 URL，让百炼服务端直接拉取图片（请求体仅 ~1KB！）
-  let publicImageUrl = ''
-  if (imageDataUrl) {
-    const match = imageDataUrl.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/)
-    if (match) {
-      const mime = match[1]
-      const dataB64 = match[2]
-      const imgId = `img_${crypto.randomBytes(8).toString('hex')}`
-      await Promise.all([
-        sql`
-          INSERT INTO xiaochen_english_images (id, mime, data_b64, created_at)
-          VALUES (${imgId}, ${mime}, ${dataB64}, NOW())
-        `,
-        // 顺手清理超过 24 小时的临时图片，保持数据库轻量免费
-        sql`DELETE FROM xiaochen_english_images WHERE created_at < NOW() - INTERVAL '24 hours'`
-      ])
-      const origin = url.origin.startsWith('http://localhost')
-        ? 'https://www.qingfengblog.top'
-        : url.origin
-      publicImageUrl = `${origin}/api/english/image/${imgId}`
-    }
-  }
 
   // 并行：写入本条用户消息 + 读取最近对话 + 读取小陈专属记忆
   const [, recentMsgs, memories] = await Promise.all([
@@ -266,10 +243,9 @@ ${memContext}`
     .slice(0, -1)
     .map((m) => ({ role: m.role, content: m.content.slice(0, 1000) }))
 
-  const imageUrlForModel = publicImageUrl || imageDataUrl
-  const currentUserPayload = imageUrlForModel
+  const currentUserPayload = imageDataUrl
     ? [
-        { type: 'image_url', image_url: { url: imageUrlForModel } },
+        { type: 'image_url', image_url: { url: imageDataUrl } },
         { type: 'text', text: userMessage }
       ]
     : userMessage
@@ -288,7 +264,7 @@ ${memContext}`
         const res = await streamHttpsChat({
           endpointUrl: `${baseUrl}/chat/completions`,
           apiKey,
-          timeoutMs: imageUrlForModel ? 45000 : 25000,
+          timeoutMs: imageDataUrl ? 45000 : 25000,
           payload: {
             model: candidateModel,
             temperature: 0.4,
