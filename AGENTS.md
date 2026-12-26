@@ -1,5 +1,10 @@
 # Repository Guidelines
 
+## Engineering Principle (Solve Classes of Problems)
+
+- Always solve an **entire class of problems** at the architectural level rather than patching individual symptoms one by one (no whack-a-mole regexes or one-off band-aids).
+- Before fixing a recurring UI/parsing/network issue, check the root cause and industry-standard solution (e.g., use a real Markdown AST compiler like `unified` + `remark-gfm` instead of hand-rolled regex parsers).
+
 ## Project Structure & Module Organization
 
 This Astro 5 blog uses TypeScript and Bun. Routes live in `src/pages/`; reusable layouts and UI belong in `src/layouts/` and `src/components/`. Put shared logic in `src/lib/`, structured data in `src/data/`, and global configuration in `src/site.config.ts`. Articles, notes, and talks are stored under `src/content/`; bilingual posts use `post.mdx` and `post.en.mdx` in the same dated folder. Static files go in `public/`, imported assets in `src/assets/`, and visual experiments in `demos/`.

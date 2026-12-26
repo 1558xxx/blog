@@ -1,4 +1,10 @@
 ---
+import rehypeStringify from 'rehype-stringify'
+import remarkCjkFriendly from 'remark-cjk-friendly'
+import remarkGfm from 'remark-gfm'
+import remarkParse from 'remark-parse'
+import remarkRehype from 'remark-rehype'
+import { unified } from 'unified'
 import PageLayout from '@/layouts/BaseLayout.astro'
 import { ensureEnglishSchema, getNeonSql, type EnglishDigestRow } from '@/lib/english-db'
 
@@ -23,20 +29,17 @@ if (sql && /^\d{4}-\d{2}-\d{2}$/.test(date)) {
   }
 }
 
-/** 将简洁的每日复盘 Markdown 转为结构化块以便安全渲染 */
-function parseMdBlocks(md: string) {
-  return md.split('\n').map((line) => {
-    const trimmed = line.trim()
-    if (!trimmed) return { type: 'spacer' as const, text: '' }
-    if (trimmed.startsWith('### ')) return { type: 'h3' as const, text: trimmed.slice(4) }
-    if (trimmed.startsWith('## ')) return { type: 'h2' as const, text: trimmed.slice(3) }
-    if (/^[-*•]\s+/.test(trimmed)) return { type: 'li' as const, text: trimmed.replace(/^[-*•]\s+/, '') }
-    if (/^\d+\.\s+/.test(trimmed)) return { type: 'li' as const, text: trimmed.replace(/^\d+\.\s+/, '') }
-    return { type: 'p' as const, text: trimmed }
-  })
-}
-
-const blocks = digest ? parseMdBlocks(digest.summary_md) : []
+const digestHtml = digest
+  ? String(
+      await unified()
+        .use(remarkParse)
+        .use(remarkGfm)
+        .use(remarkCjkFriendly)
+        .use(remarkRehype)
+        .use(rehypeStringify)
+        .process(digest.summary_md)
+    )
+  : ''
 ---
 
 <PageLayout
@@ -67,24 +70,7 @@ const blocks = digest ? parseMdBlocks(digest.summary_md) : []
             <h1 class='mt-3 mb-0 text-2xl font-bold text-foreground'>{digest.title}</h1>
           </header>
 
-          <div class='mt-6 space-y-2.5 text-sm leading-relaxed text-foreground'>
-            {blocks.map((b) =>
-              b.type === 'spacer' ? (
-                <div class='h-2' />
-              ) : b.type === 'h2' ? (
-                <h2 class='mt-6 mb-2 text-lg font-semibold text-foreground'>{b.text}</h2>
-              ) : b.type === 'h3' ? (
-                <h3 class='mt-4 mb-1 text-base font-semibold text-foreground'>{b.text}</h3>
-              ) : b.type === 'li' ? (
-                <div class='flex items-start gap-2 pl-1'>
-                  <span class='mt-2 size-1.5 shrink-0 rounded-full bg-primary/70' />
-                  <p class='m-0 flex-1'>{b.text}</p>
-                </div>
-              ) : (
-                <p class='m-0'>{b.text}</p>
-              )
-            )}
-          </div>
+          <div class='prose prose-sm mt-6 max-w-none text-foreground' set:html={digestHtml} />
         </article>
       ) : (
         <div class='mt-6 rounded-2xl border border-dashed border-border bg-background p-8 text-center'>

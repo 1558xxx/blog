@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState, type ChangeEvent, type FormEvent, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react'
+import MarkdownView from '@/components/common/MarkdownView'
 
 interface ChatMsg {
   id: number
@@ -86,217 +87,7 @@ function rotateDataUrl90(dataUrl: string): Promise<string> {
   })
 }
 
-/** 物理清除所有 Emoji、箭头图标与中文感叹号，保证界面绝对干净 */
-function stripNoiseSymbols(text: string): string {
-  return text
-    .replace(/[\p{Extended_Pictographic}\u2600-\u27BF\u2B00-\u2BFF\uFE0F\u200D]/gu, '')
-    .replace(/[→➔➜➡]/g, '，')
-    .replace(/！/g, '。')
-}
-
-function renderInline(text: string) {
-  const cleaned = stripNoiseSymbols(text)
-  // 匹配加粗、斜体、行内代码，以及被中英文引号/直角引号包裹的短词（自动去引号转为柔和浅色高亮标签）
-  const tokens = cleaned.split(
-    /(\*\*[^*]+\*\*|\*[^*\n]+\*|`[^`]+`|“[^”\n]{1,32}”|「[^」\n]{1,32}」|"[^"\n]{1,32}")/g
-  )
-  return tokens.map((tok, i) => {
-    const bold = tok.match(/^\*\*([^*]+)\*\*$/)
-    if (bold) {
-      return (
-        <strong key={i} className='font-semibold text-foreground'>
-          {bold[1].replace(/[“”「」"]/g, '')}
-        </strong>
-      )
-    }
-    const italic = tok.match(/^\*([^*\n]+)\*$/)
-    if (italic) {
-      return (
-        <span key={i} className='font-medium text-foreground'>
-          {italic[1].replace(/[“”「」"]/g, '')}
-        </span>
-      )
-    }
-    const code = tok.match(/^`([^`]+)`$/)
-    if (code) {
-      return (
-        <code
-          key={i}
-          className='mx-0.5 rounded bg-primary/10 px-1.5 py-0.5 font-mono text-[12.5px] font-medium text-primary'
-        >
-          {code[1]}
-        </code>
-      )
-    }
-    const quoted = tok.match(/^(?:“([^”\n]+)”|「([^」\n]+)」|"([^"\n]+)")$/)
-    if (quoted) {
-      const inner = quoted[1] ?? quoted[2] ?? quoted[3] ?? ''
-      return (
-        <span
-          key={i}
-          className='mx-0.5 inline rounded-md bg-primary/10 px-1.5 py-0.5 font-medium text-primary'
-        >
-          {inner}
-        </span>
-      )
-    }
-    return <span key={i}>{tok.replace(/\*/g, '')}</span>
-  })
-}
-
-function parseTableRow(line: string): string[] {
-  return line
-    .trim()
-    .replace(/^\|/, '')
-    .replace(/\|$/, '')
-    .split('|')
-    .map((c) => c.trim())
-}
-
-function isTableSeparator(line: string): boolean {
-  const cells = parseTableRow(line)
-  return cells.length >= 2 && cells.every((c) => /^:?-{2,}:?$/.test(c))
-}
-
-function isTableLine(line: string): boolean {
-  const t = line.trim()
-  return t.includes('|') && parseTableRow(t).length >= 2
-}
-
-function renderSimpleText(text: string) {
-  const lines = stripNoiseSymbols(text).split('\n')
-  const nodes: ReactNode[] = []
-  let i = 0
-
-  while (i < lines.length) {
-    const trimmed = lines[i].trim()
-
-    // 识别完整 Markdown 表格并渲染为真正的 HTML <table>
-    if (i + 1 < lines.length && isTableLine(trimmed) && isTableSeparator(lines[i + 1])) {
-      const headers = parseTableRow(trimmed)
-      const bodyRows: string[][] = []
-      let j = i + 2
-      while (j < lines.length && isTableLine(lines[j])) {
-        if (!isTableSeparator(lines[j])) {
-          bodyRows.push(parseTableRow(lines[j]))
-        }
-        j++
-      }
-      nodes.push(
-        <div key={`tbl-${i}`} className='my-2 overflow-x-auto rounded-xl border border-border'>
-          <table className='w-full border-collapse text-left text-xs'>
-            <thead className='bg-muted/60 text-foreground'>
-              <tr>
-                {headers.map((h, hi) => (
-                  <th
-                    key={hi}
-                    className='border-b border-border px-3 py-2 font-semibold whitespace-nowrap'
-                  >
-                    {renderInline(h)}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody className='divide-y divide-border/60 bg-background'>
-              {bodyRows.map((row, ri) => (
-                <tr key={ri} className='hover:bg-muted/20'>
-                  {headers.map((_, ci) => (
-                    <td key={ci} className='px-3 py-2 align-top leading-relaxed text-foreground/90'>
-                      {renderInline(row[ci] ?? '')}
-                    </td>
-                  ))}
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )
-      i = j
-      continue
-    }
-
-    if (!trimmed) {
-      nodes.push(<div key={i} className='h-2' />)
-      i++
-      continue
-    }
-
-    // 过滤纯分割线 --- / ***
-    if (/^[-*_]{3,}$/.test(trimmed)) {
-      i++
-      continue
-    }
-
-    // 二级 / 三级标题（去掉原始 # 符号，一段一段清晰分块）
-    const headingMatch = trimmed.match(/^#{1,4}\s+(.*)$/)
-    if (headingMatch) {
-      const isMain = trimmed.startsWith('## ') || trimmed.startsWith('# ')
-      nodes.push(
-        <div
-          key={i}
-          className={`font-semibold text-foreground ${
-            isMain ? 'mt-4 mb-1.5 border-b border-border/60 pb-1 text-[14.5px]' : 'mt-3 mb-1 text-[13.5px]'
-          }`}
-        >
-          {renderInline(headingMatch[1])}
-        </div>
-      )
-      i++
-      continue
-    }
-
-    // 引用块（去掉原始 > 符号，渲染为柔和浅灰段落块）
-    const quoteMatch = trimmed.match(/^>\s?(.*)$/)
-    if (quoteMatch) {
-      if (quoteMatch[1].trim()) {
-        nodes.push(
-          <div
-            key={i}
-            className='my-1.5 rounded-lg bg-muted/45 px-3.5 py-2 text-[13px] leading-relaxed text-foreground/90'
-          >
-            {renderInline(quoteMatch[1])}
-          </div>
-        )
-      }
-      i++
-      continue
-    }
-
-    // 有序步骤（1. 2. 3.）渲染为清爽段落，不带杂乱符号
-    const numMatch = trimmed.match(/^(\d+)\.\s+(.*)$/)
-    if (numMatch) {
-      nodes.push(
-        <p key={i} className='m-0 py-0.5 leading-7'>
-          <span className='mr-1.5 font-semibold text-primary'>第 {numMatch[1]} 步：</span>
-          {renderInline(numMatch[2])}
-        </p>
-      )
-      i++
-      continue
-    }
-
-    // 无序列表（去掉小圆点，直接作为清爽的独立段落）
-    const bulletMatch = trimmed.match(/^[-*•·]\s+(.*)$/)
-    if (bulletMatch) {
-      nodes.push(
-        <p key={i} className='m-0 py-0.5 leading-7'>
-          {renderInline(bulletMatch[1])}
-        </p>
-      )
-      i++
-      continue
-    }
-
-    nodes.push(
-      <p key={i} className='m-0 py-0.5 leading-7'>
-        {renderInline(trimmed)}
-      </p>
-    )
-    i++
-  }
-
-  return nodes
-}
+// 已统一交由标准 GFM AST 组件 MarkdownView 渲染，不再手写正则解析 Markdown
 
 export default function EnglishStudio() {
   const [messages, setMessages] = useState<ChatMsg[]>([])
@@ -574,7 +365,11 @@ export default function EnglishStudio() {
                       />
                     )}
                     {m.content ? (
-                      <div className='space-y-1'>{renderSimpleText(m.content)}</div>
+                      isUser ? (
+                        <p className='m-0 whitespace-pre-wrap leading-relaxed'>{m.content}</p>
+                      ) : (
+                        <MarkdownView content={m.content} cleanChat />
+                      )
                     ) : (
                       <span className='text-xs text-muted-foreground'>正在看图思考中...</span>
                     )}
